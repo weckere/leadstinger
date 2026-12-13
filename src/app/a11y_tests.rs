@@ -2974,7 +2974,11 @@ fn hosted_sets_upload_list_conflict_and_pull_from_the_window() {
     let row = b.sets_row("Game Night", "in step");
     assert!(row.contains("tiles") && row.contains("changed"), "{row}");
     let seen = Board::requests(&state)[before..].to_vec();
-    assert_eq!(seen.iter().filter(|r| r.starts_with("GET /api/sets")).count(), 1, "one look at the list: {seen:?}");
+    // The upload asks for the list by itself when it is done. On a fast machine that
+    // answer is in before the tab opens, and the tab then asks nothing; on a slow one it
+    // is this one GET. Never two.
+    assert!(seen.iter().filter(|r| r.starts_with("GET /api/sets")).count() <= 1, "at most one look at the list: {seen:?}");
+    assert!(Board::requests(&state).iter().any(|r| r.starts_with("GET /api/sets") && !r.starts_with("GET /api/sets/")), "the list was read");
     assert!(!seen.iter().any(|r| r.starts_with("GET /api/sets/") || r.starts_with("PUT") || r.starts_with("POST")), "nothing downloaded or sent: {seen:?}");
     assert!(b.harness.query_by_label_contains("Game Night, set 1 of").is_some_and(|n| n.accesskit_node().label().unwrap().contains("linked to QuipClipper")));
     assert!(gaps(&b, "sets tab").is_empty(), "{:?}", gaps(&b, "sets tab"));
