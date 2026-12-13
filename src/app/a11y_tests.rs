@@ -2958,6 +2958,9 @@ fn hosted_sets_upload_list_conflict_and_pull_from_the_window() {
     b.transfers_done();
     let hid = lender.with(|c| c.store.library.sets.iter().find(|s| s.id == night).and_then(|s| s.hosted.as_ref()).map(|h| h.id.clone())).expect("linked");
     assert!(crate::quip::sets_confirmed(&dir, &base).unwrap());
+    // The library is saved after a delay: save it now, or a fast machine reads the file
+    // before it was ever written.
+    lender.with(|c| c.store.save_now()).unwrap();
     assert!(!std::fs::read_to_string(dir.join("Library.json")).unwrap().contains("sets_confirmed"), "not in the library");
     // Now it's Push, Pull and Unlink, and a push isn't asked about again.
     b.set_menu_click(night, "Push to QuipClipper");
