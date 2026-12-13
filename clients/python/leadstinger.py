@@ -9,8 +9,8 @@ PATH (or `cli=` / LEADSTINGER_CLI naming it).
         ls.tile.trigger("Rimshot")
         print(ls.status()["playing"])
         with ls.batch() as b:                          # one undo step; nothing kept on failure
-            for i, t in enumerate(ls.tile.list(set="Show")):
-                b.tile.set(t["id"], title=f"{i + 1:02} {t['title']}")
+            show = b.set.create("Encore")              # a reference to that step's result
+            b.set.rename("Encore!", set=show)          # ... standing for the new set's id
         print(b.result["changes"])
 
 Commands take the registry's parameter names as keyword arguments (`fadeIn=0.5`), and the
@@ -25,7 +25,7 @@ import json
 import os
 import subprocess
 
-__all__ = ["connect", "Error", "LeadStinger"]
+__all__ = ["connect", "Error", "LeadStinger", "StepRef"]
 
 _UNSET = object()
 
@@ -74,6 +74,18 @@ class _Process:
             self._p.wait()
 
 
+class StepRef(dict):
+    """What a command returns inside a batch: a reference to its result, for later commands
+    in the same batch. As a parameter it stands for the step's `id` (a new set's or tile's);
+    `ref.field("added.0")` stands for any other field of its result, by a dotted path."""
+
+    def __init__(self, step, get=None):
+        super().__init__({"$step": step} if get is None else {"$step": step, "get": get})
+
+    def field(self, path):
+        return StepRef(self["$step"], path)
+
+
 class _Recorder:
     """A batch being written: commands are kept as steps, not sent."""
 
@@ -84,6 +96,7 @@ class _Recorder:
         if command == "batch.run":
             raise Error("bad_params", "a batch can't hold another batch")
         self.steps.append({"command": command, "params": params})
+        return StepRef(len(self.steps))
 
     def close(self):
         pass
@@ -544,9 +557,11 @@ class _Tile(_Area):
         """Preview a tile.
 
         {tile, from?, to? (seconds into the file: just that stretch, once, without its vamp,
-        loop, fades or link; the editor's Play Selection)} play it, or stop it quickly if
-        it's sounding (the context menu's Play/Stop); with Preview to on and its device not
-        open, nothing plays (code preview_unavailable), never on Main
+        loop, fades or link; the editor's Play Selection), restart? (default false: play the
+        preview again from its start, or from `from`, instead of stopping it; refused with
+        not_previewing while it plays live; the editor's To start)} play it, or stop it
+        quickly if it's sounding (the context menu's Play/Stop); with Preview to on and its
+        device not open, nothing plays (code preview_unavailable), never on Main
 
         `tile.preview`; needs the running app
         """
@@ -2002,9 +2017,11 @@ class _View(_Area):
 
         {open? (default: toggle, or open when anything else is given), server? (a connected
         one), folder?, query?, new? (true: list the clips new since last time, on server or
-        the first with any, and count them as seen)} the QuipClipper window: a connected
+        the first with any, and count them as seen), tab? (clips|sets: which list shows;
+        without it, folder, query and new show clips)} the QuipClipper window: a connected
         server's clips library, to preview and add from (quip.browse, quip.preview,
-        quip.add) → {open, server?, new?}
+        quip.add), and its hosted sets, to open, pull and push (quip.sets.*) → {open,
+        server?, new?}
 
         `view.quip`; needs the running app
         """
@@ -2207,7 +2224,7 @@ class _Device(_Area):
     def list(self, **params):
         """List output devices.
 
-        → {devices: [name], current}
+        → {devices: [name], current, audio (CoreAudio, PipeWire or ALSA)}
 
         `device.list`; needs the running app
         """
@@ -2241,7 +2258,7 @@ class _Output(_Area):
         """List outputs.
 
         → {outputs: [{name, device, channel, open}], errors, preview: {on, device, open},
-        devices}
+        devices, audio}
 
         `output.list`; needs the running app
         """
@@ -2461,8 +2478,157 @@ class _Settings(_Area):
         return self._conn.call("settings.windowSystem", params)
 
 
+class _QuipSets(_Area):
+    """The `quip.sets.*` commands."""
+
+    def list(self, server=_UNSET, /, **params):
+        """List QuipClipper's hosted sets.
+
+        {server? (default: the only one connected), cached? (default false: true answers
+        from the list last read, asking the server nothing, and is refused with code
+        not_read before it has been read and after a push or upload to that server, which
+        forgets it)} the server's hosted sets by name (its list's ETag is sent back, so an
+        unchanged list costs little), each with the local set linked to it and how they
+        stand → {server, sets: [{id, name, revision, created, updated, tiles, bytes, local
+        ({set, name, revision, local_changed} or null), state:
+        not_opened|in_step|local_changes|server_newer|both_changed}], count, gone: [{set,
+        name, id, revision, state: gone}] (linked sets the server no longer has), jobs:
+        {running: [{job, op, set, name, fraction, downloading}], finished: [{job, op, set,
+        ok, result | error}]}}
+
+        `quip.sets.list`; read-only
+        """
+        if server is not _UNSET:
+            _main(params, "server", server)
+        return self._conn.call("quip.sets.list", params)
+
+    def status(self, set=_UNSET, /, **params):
+        """Show a set's QuipClipper link.
+
+        {set? (default current)} how a linked set stands against its hosted copy; refused
+        with code not_linked for a set that has none → {set, name, server, id, revision
+        (last pulled or pushed), server_revision (null: gone), server_name, local_changed,
+        state: in_step|local_changes|server_newer|both_changed|gone, jobs (as
+        quip.sets.list)}
+
+        `quip.sets.status`; read-only
+        """
+        if set is not _UNSET:
+            _main(params, "set", set)
+        return self._conn.call("quip.sets.status", params)
+
+    def open(self, id=_UNSET, /, **params):
+        """Open a hosted set.
+
+        {id (the hosted set's id, from quip.sets.list), server? (default: the only one
+        connected), again? (default false: a set already opened is selected instead, and one
+        being opened is refused with code busy; true opens a second linked copy), partial?
+        (default false: when tiles of it can't be read here, nothing is added and the error
+        has code incomplete, naming them; true opens the rest, and the set then never reads
+        as in step)} downloads the set and adds it after yours as a set linked to it: its
+        clips by content hash (ones the library has are copied, every download checked
+        against its hash), or the whole set file when it carries a theme (installed as
+        import does) → {set, name, server, id, revision, tiles, opened, skipped (titles
+        left out with partial), theme ({id, name, used: false} installed, not put in use)},
+        {set, already} when it was open, or with a window {job, op, running} at once; a set
+        the server doesn't have is refused with code gone
+
+        `quip.sets.open`; changes the library; works with the app closed; one undo step
+        """
+        if id is not _UNSET:
+            _main(params, "id", id)
+        return self._conn.call("quip.sets.open", params)
+
+    def pull(self, set=_UNSET, /, **params):
+        """Pull from QuipClipper.
+
+        {set? (default current), discard? (default false: a set changed since its last pull
+        or push is refused with code local_changes; true replaces those changes, including
+        ones made while it downloads), partial? (as quip.sets.open)} the server's copy
+        replaces the set's tiles and settings in place: same set id and place, a tile
+        matching a local one by clip and title keeps its id, one undo step; action targets
+        into other sets are lost (targets_lost counts them); refused for a locked set; the
+        set's link stays when the server has gone (code gone) → {set, name, pulled (false:
+        already in step), revision, tiles, kept, discarded, targets_lost, skipped, theme},
+        or with a window {job, op, running}
+
+        `quip.sets.pull`; changes the library; works with the app closed; one undo step
+        """
+        if set is not _UNSET:
+            _main(params, "set", set)
+        return self._conn.call("quip.sets.pull", params)
+
+    def push(self, set=_UNSET, /, **params):
+        """Push to QuipClipper.
+
+        {set? (default current), overwrite? (default false: when the server's copy changed
+        since the last pull or push, nothing is sent and the error has code conflict, naming
+        both revisions; true sends it over the server's), partial? (default false: tiles
+        whose audio is missing here are refused with code missing_audio, naming them, since
+        the server's copy would lose them; true sends the set without them), confirmed?
+        (true: remember beside the server's token that sending sets to it was confirmed, as
+        the window's first-send prompt does; kept when the transfer lands and only if some
+        of the set went to the server, not when it is busy, has nothing to push, is refused
+        for missing audio or size, or is refused as stale or gone before anything was sent)}
+        the set as the hosted set's new revision: the server's revision is read first, so a
+        stale push is refused (code conflict) before anything is sent; then only the clips
+        and pictures the server doesn't hold go up, and the manifest; the whole set file
+        goes instead when a user theme is in use (it travels only there) or the server lacks
+        those endpoints; the server's copy is named as QuipClipper names one (at most 80
+        characters); the local set doesn't change, a set with nothing changed sends nothing;
+        a clip over 1 GB or a set over 8 GB (the whole set, not only what is new) is refused
+        with code too_big before anything is sent; refused by --safe; a hosted set gone from
+        the server is code gone (upload it instead) → {set, name, pushed, revision,
+        base_revision, overwrote, warnings (any the server sent with its answer), left_out,
+        mode: incremental|whole, whole_because: theme|server|null, media_sent, media_held
+        (clips and pictures sent and already on the server; null for the whole file),
+        bytes_sent}, or with a window {job, op, running}
+
+        `quip.sets.push`; changes the library; works with the app closed
+        """
+        if set is not _UNSET:
+            _main(params, "set", set)
+        return self._conn.call("quip.sets.push", params)
+
+    def upload(self, set=_UNSET, /, **params):
+        """Upload to QuipClipper.
+
+        {set? (default current), name? (the hosted set's name, 1-80 characters; default the
+        set's, numbered by the server when taken), server? (default: the only one
+        connected), partial?, confirmed? (as quip.sets.push)} the set exported alone as a
+        new hosted set, and linked to it (a set linked already is linked to the new one
+        instead); the size caps of quip.sets.push hold (code too_big); refused by --safe →
+        {set, name, server, id, server_name, revision, warnings, left_out}, or with a window
+        {job, op, running}
+
+        `quip.sets.upload`; changes the library; works with the app closed
+        """
+        if set is not _UNSET:
+            _main(params, "set", set)
+        return self._conn.call("quip.sets.upload", params)
+
+    def unlink(self, set=_UNSET, /, **params):
+        """Unlink from QuipClipper.
+
+        {set? (default current)} the set forgets its hosted copy; nothing is deleted here or
+        on the server, and undo doesn't bring the link back → {set, name, unlinked,
+        server, id}
+
+        `quip.sets.unlink`; changes the library; works with the app closed
+        """
+        if set is not _UNSET:
+            _main(params, "set", set)
+        return self._conn.call("quip.sets.unlink", params)
+
+
 class _Quip(_Area):
     """The `quip.*` commands."""
+
+    __slots__ = ("sets",)
+
+    def __init__(self, conn):
+        super().__init__(conn)
+        self.sets = _QuipSets(conn)
 
     def connect(self, url=_UNSET, /, **params):
         """Connect to QuipClipper.
@@ -2494,8 +2660,9 @@ class _Quip(_Area):
     def list(self, **params):
         """List QuipClipper servers.
 
-        → [{server, added (Unix time), token (has one), paired}] the connected servers,
-        never their tokens
+        → [{server, added (Unix time), token (has one), paired, sets_confirmed (the
+        window's first-send prompt for hosted sets was answered yes)}] the connected
+        servers, never their tokens
 
         `quip.list`; read-only
         """
@@ -2695,7 +2862,8 @@ class LeadStinger:
     def batch(self, *, atomic=True, dry_run=False):
         """Commands written in the `with` block are sent as one `batch.run` when it ends: they
         run with nothing else acting in between, as one undo step (Script). Inside the block
-        they return None; `result` holds the batch's reply afterwards (`changes` says what
+        each returns a `StepRef` that later commands in it may use as a parameter (a new
+        set's or tile's id, or `.field(path)`); `result` holds the batch's reply afterwards (`changes` says what
         changed). A failing step raises `Error` and, unless `atomic=False`, puts the sets and
         tiles back. `dry_run=True` reports the changes and changes nothing."""
         if isinstance(self._conn, _Recorder):

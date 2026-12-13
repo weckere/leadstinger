@@ -46,6 +46,9 @@ impl Policy {
         if matches!(spec.id, "quip.connect" | "quip.disconnect" | "quip.pair") {
             return refuse("--safe doesn't change which QuipClipper servers are trusted; ask the user".into());
         }
+        if let Some(why) = server_write(spec.id, params) {
+            return refuse(format!("--safe {why}; ask the user"));
+        }
         let mut paths: Vec<&str> = Vec::new();
         for &key in local_paths(spec) {
             match params.get(key) {
@@ -105,6 +108,23 @@ impl Policy {
     }
 }
 
+/// A hosted-sets command that writes to a QuipClipper server or throws away local work
+/// (`quip.sets.push`, `upload`, and `pull` with `discard`; D-319): what `--safe` and the
+/// MCP server without `--allow-destructive` refuse it with, else `None`.
+pub fn server_write(id: &str, params: &Value) -> Option<&'static str> {
+    // Anything but a plain "no" counts: a script's {"$step": …} reference resolves later.
+    let on = |k: &str| match params.get(k) {
+        None | Some(Value::Null) | Some(Value::Bool(false)) => false,
+        Some(Value::String(s)) => !matches!(s.as_str(), "false" | "0" | "no" | "off"),
+        Some(_) => true,
+    };
+    match id {
+        "quip.sets.push" | "quip.sets.upload" => Some("doesn't send sets to QuipClipper"),
+        "quip.sets.pull" if on("discard") => Some("doesn't discard a set's changes"),
+        _ => None,
+    }
+}
+
 /// A path with its links resolved, as far up as it exists: a file still to be written (an
 /// export) sits inside an allowed folder even where that folder's path runs through a link
 /// (macOS's /var is /private/var).
@@ -144,6 +164,14 @@ mod tests {
             assert_eq!(p.check(spec(id).unwrap(), &json!({})).unwrap_err().code, "refused", "{id}");
         }
         assert!(p.check(spec("tile.trigger").unwrap(), &json!({"tile": "x"})).is_ok());
+        // Hosted sets: writing to the server, or discarding local changes, is refused.
+        let later = json!({"discard": {"$step": 1, "get": "local_changed"}});
+        for (id, params) in [("quip.sets.push", json!({})), ("quip.sets.upload", json!({})), ("quip.sets.pull", json!({"discard": true})), ("quip.sets.pull", later)] {
+            assert_eq!(p.check(spec(id).unwrap(), &params).unwrap_err().code, "refused", "{id}");
+        }
+        for id in ["quip.sets.list", "quip.sets.status", "quip.sets.open", "quip.sets.pull", "quip.sets.unlink"] {
+            assert!(p.check(spec(id).unwrap(), &json!({"discard": false})).is_ok(), "{id}");
+        }
         assert!(Policy::open().check(spec("tile.remove").unwrap(), &json!({})).is_ok());
     }
 

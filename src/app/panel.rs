@@ -628,12 +628,27 @@ impl StingerApp {
             }
             // Open in a window of its own (D-224): beside the lock.
             let windowed = self.ctl.store.library.set_windows.iter().any(|w| w.set == set.id);
+            let mut x = if set.locked { -36.0 } else { -16.0 };
             if windowed {
-                let x = if set.locked { -36.0 } else { -16.0 };
                 super::pad_options::paint_window_mark(p, rect.right_top() + vec2(x, 14.0), 13.0, pal.black);
+                x -= 20.0;
             }
-            let resp = theme::role(resp, AxRole::Button, tips::set_label(&set.name, i, n_sets, set.tiles.len(), playing, set.locked, windowed), Some(on));
-            let resp = theme::hint(resp, tips::set_row(&set.name, set.tiles.len(), playing, set.locked, windowed));
+            // Linked to a hosted set on QuipClipper (D-324): a chain link, black like the
+            // other marks, with its own hover text.
+            let link = self.link_text(set);
+            let mut mark = None;
+            if link.is_some() {
+                let c = rect.right_top() + vec2(x, 14.0);
+                super::quip_sets::paint_link_mark(p, c, 14.0, pal.black);
+                mark = Some(Rect::from_center_size(c, vec2(20.0, 22.0)));
+            }
+            let linked = link.as_ref().map(|(text, _)| text.as_str());
+            let resp = theme::role(resp, AxRole::Button, tips::set_label(&set.name, i, n_sets, set.tiles.len(), playing, set.locked, windowed, linked.is_some()), Some(on));
+            let tip = match (mark, linked) {
+                (Some(m), Some(text)) if resp.hover_pos().is_some_and(|p| m.contains(p)) => text.to_owned(),
+                _ => tips::set_row(&set.name, set.tiles.len(), playing, set.locked, windowed, linked),
+            };
+            let resp = theme::hint(resp, tip);
             if resp.clicked() {
                 actions.extend(self.show_set(set.id));
             }
@@ -727,7 +742,7 @@ impl StingerApp {
         let p = ui.painter();
         // The right-hand text runs from the middle block (or the left text) to the end cap.
         let right_from = bottom_mid(&g).filter(|mid| *mid > left.right() - g.o.x).map_or(left.right() - g.o.x, |mid| mid + 60.0) + 24.0;
-        let importing = super::import_summary(&self.ctl.store).or_else(|| self.ctl.render_summary()).or_else(|| self.ctl.transcribe_summary());
+        let importing = super::import_summary(&self.ctl.store).or_else(|| self.ctl.render_summary()).or_else(|| self.ctl.quip_sets.summary()).or_else(|| self.ctl.transcribe_summary());
         let (right, color) = match (&self.ctl.notice, &self.ctl.engine.error, &self.ctl.engine.device_name) {
             (Some(n), _, _) if self.notice_hovered || n.at.elapsed() < Duration::from_secs(if n.error { 10 } else { 4 }) => {
                 (n.text.clone(), if n.error { pal.red } else { pal.peach })
@@ -988,6 +1003,13 @@ fn corner_inset(r: f32, edge: f32, gap: f32, min: f32) -> f32 {
     (r - (r * r - d * d).max(0.0).sqrt() + gap).max(min)
 }
 
+/// How far in from a stacked block's left edge its title starts: clear of the rounded
+/// bottom-left corner at the bottom line's baseline, 9 px up, so a long title's last line
+/// stays on the block.
+fn stacked_title_inset(r: f32) -> f32 {
+    corner_inset(r, 9.0, 4.0, 18.0)
+}
+
 /// The shortest Panel rows get when they share the board's height (D-140).
 pub const ROW_MIN_HEIGHT: f32 = 96.0;
 
@@ -1114,7 +1136,7 @@ pub fn paint_tile(ui: &Ui, rect: Rect, tile: &Tile, status: Option<&VoiceStatus>
             // In from the rounded corner far enough for the bottom line.
             (rect.right() - 12.0, rect.left() + corner_inset(corners.sw as f32, 10.0, 4.0, 10.0))
         } else {
-            (t.left() - 8.0, rect.left() + 18.0)
+            (t.left() - 8.0, rect.left() + stacked_title_inset(corners.sw as f32))
         }
     } else {
         let t = theme::paint_tabular(p, rect.left_bottom() + vec2(corner_inset(corners.sw as f32, 8.0, 8.0, 18.0), -8.0), Align2::LEFT_BOTTOM, time, condensed_semi(18.0), time_color);
@@ -1486,5 +1508,11 @@ mod tests {
         // A corner too small to reach it, or text below it: the minimum.
         assert_eq!(corner_inset(6.0, 10.0, 8.0, 18.0), 18.0);
         assert_eq!(corner_inset(0.0, 10.0, 8.0, 18.0), 18.0);
+        // A stacked block's title starts on the block: at its bottom line's baseline the
+        // left edge is inside the rounded corner, for every radius a block gets.
+        for r in [0.0_f32, 12.0, 34.0, 53.0, 66.0, 81.0] {
+            let (x, d) = (stacked_title_inset(r), (r - 9.0).max(0.0));
+            assert!(x >= 18.0 && (x >= r || (r - x).powi(2) + d * d < r * r), "radius {r}: {x}");
+        }
     }
 }

@@ -36,6 +36,7 @@ mod export_ui;
 mod quip_ui;
 mod quip_browser;
 mod quip_connect;
+mod quip_sets;
 mod update_ui;
 mod tips;
 mod grid;
@@ -135,6 +136,8 @@ enum Action {
     /// up, as its hotkey would, except that on the grid it stops a playing One-shot pad
     /// (D-196).
     KeyPress(Uuid, Key),
+    /// A set menu's Push, Pull or Upload, which may ask first (src/app/quip_sets.rs).
+    Hosted(quip_sets::HostedAct),
 }
 
 impl From<Invocation> for Action {
@@ -283,6 +286,8 @@ pub struct StingerApp {
     confirm_themes: Vec<(String, String)>,
     /// The QuipClipper first-contact prompt, while it's up (src/app/quip_connect.rs).
     quip_prompt: Option<quip_connect::QuipPrompt>,
+    /// Hosted sets: the lists read, the window's own transfers and their prompts.
+    hosted: quip_sets::HostedView,
     /// QuipClipper servers Cancel was clicked for since the app started: their links are
     /// refused instead of asking again.
     quip_declined: Vec<String>,
@@ -419,6 +424,7 @@ impl StingerApp {
             confirm_transcribe: Vec::new(),
             confirm_themes: Vec::new(),
             quip_prompt: None,
+            hosted: Default::default(),
             quip_declined: Vec::new(),
             editor_view: None,
             update_seen: 0,
@@ -1067,6 +1073,7 @@ impl StingerApp {
     fn apply(&mut self, action: Action) {
         match action {
             Action::Run(inv) => self.run(inv),
+            Action::Hosted(act) => self.hosted_act(act),
             // A double-click on a cue row is Play Selection on it (D-197): one cue at a time.
             Action::Press(id) if self.ctl.store.library.locate(id).is_some_and(|(si, _)| si == self.ctl.set_idx()) && self.ctl.current_set().layout == Layout::List => {
                 self.run(inv!("cue.go", {"tile": id}));
@@ -1124,6 +1131,8 @@ impl StingerApp {
                 "continue" => inv!("tile.set", {"tile": tile, "link": "continue", "postWait": 2.0}),
                 "follow" => inv!("tile.set", {"tile": tile, "link": "follow"}),
                 "prewait" => inv!("tile.set", {"tile": tile, "preWait": 1.5}),
+                // Fades on tile N, for the README's first screenshot: in, out and the stop fade.
+                "fades" => inv!("tile.set", {"tile": tile, "fadeIn": 1.5, "fadeOut": 4.0, "stopFade": 6.0}),
                 "list" | "grid" => inv!("set.layout", {"layout": cmd}),
                 // The cue list: GO, pass cue N over, Reset List, the playback mode.
                 "go" => inv!("cue.go"),
@@ -1158,6 +1167,22 @@ impl StingerApp {
                 // The QuipClipper window, and a search in it.
                 "quip" => inv!("view.quip", {"open": true}),
                 "quipfind" => inv!("view.quip", {"query": arg}),
+                // The window's hosted sets, and the current set's Push, Pull or Upload as its
+                // menu sends them (the first send to a server asks).
+                "quipsets" => inv!("view.quip", {"tab": "sets"}),
+                "hosted" => {
+                    let set = self.ctl.current_set().id;
+                    let act = match arg {
+                        "push" => quip_sets::HostedAct::Push(set),
+                        "pull" => quip_sets::HostedAct::Pull(set),
+                        _ => match crate::quip::list(&self.ctl.store.data_dir).ok().and_then(|l| l.into_iter().next()) {
+                            Some((server, _)) => quip_sets::HostedAct::Upload(set, server),
+                            None => continue,
+                        },
+                    };
+                    self.hosted_act(act);
+                    continue;
+                }
                 // A link as the system would open it: the first-contact prompt (D-132).
                 "quiplink" => {
                     let (id, params) = crate::quip::opened_command(arg);
@@ -1184,6 +1209,8 @@ impl StingerApp {
                 "transcribe" => inv!("tile.transcribe", {"tile": tile}),
                 "transcribeset" => inv!("set.transcribe", {"ask": true}),
                 "export" => inv!("tile.render"),
+                // action adds an action tile: a 3 s fade of the first tile.
+                "action" => inv!("tile.addAction", {"kind": "fade", "targets": ["#1"], "fade": 3.0}),
                 // The waveform editor on tile N, a vamp and a marker on it, and zooming
                 // in N doublings around the cursor or the middle.
                 "editor" => inv!("view.editor", {"tile": tile}),
@@ -1676,7 +1703,7 @@ impl StingerApp {
                 let name = ui.fonts_mut(|f| {
                     let mut job = egui::text::LayoutJob::simple_singleline(set.name.clone(), font, t.text);
                     let windowed = self.ctl.store.library.set_windows.iter().any(|w| w.set == set.id);
-                    job.wrap.max_width = rect.width() - 64.0 - if set.locked { 20.0 } else { 0.0 } - if windowed { 20.0 } else { 0.0 };
+                    job.wrap.max_width = rect.width() - 64.0 - if set.locked { 20.0 } else { 0.0 } - if windowed { 20.0 } else { 0.0 } - if set.hosted.is_some() { 20.0 } else { 0.0 };
                     job.wrap.max_rows = 1;
                     f.layout_job(job)
                 });
@@ -1691,10 +1718,24 @@ impl StingerApp {
                 let windowed = self.ctl.store.library.set_windows.iter().any(|w| w.set == set.id);
                 if windowed {
                     pad_options::paint_window_mark(p, pos2(left - 11.0, rect.center().y), 13.0, t.text_dim);
+                    left -= 20.0;
+                }
+                // Linked to a hosted set on QuipClipper; the mark has its own hover text.
+                let link = self.link_text(set);
+                let mut mark = None;
+                if let Some((_, attention)) = &link {
+                    let c = pos2(left - 11.0, rect.center().y);
+                    quip_sets::paint_link_mark(p, c, 14.0, if *attention { t.accent } else { t.text_dim });
+                    mark = Some(Rect::from_center_size(c, vec2(18.0, rect.height())));
                 }
                 let index = self.ctl.store.library.set_index(set.id).unwrap_or(0);
-                let resp = theme::role(resp, AxRole::Button, tips::set_label(&set.name, index, n_sets, set.tiles.len(), playing, set.locked, windowed), Some(is_sel));
-                let resp = theme::hint(resp, tips::set_row(&set.name, set.tiles.len(), playing, set.locked, windowed));
+                let linked = link.as_ref().map(|(text, _)| text.as_str());
+                let resp = theme::role(resp, AxRole::Button, tips::set_label(&set.name, index, n_sets, set.tiles.len(), playing, set.locked, windowed, linked.is_some()), Some(is_sel));
+                let tip = match (mark, linked) {
+                    (Some(m), Some(text)) if resp.hover_pos().is_some_and(|p| m.contains(p)) => text.to_owned(),
+                    _ => tips::set_row(&set.name, set.tiles.len(), playing, set.locked, windowed, linked),
+                };
+                let resp = theme::hint(resp, tip);
                 if resp.clicked() {
                     actions.extend(self.show_set(set.id));
                 }
@@ -1745,6 +1786,11 @@ impl StingerApp {
                 if theme::hint(theme::small_button(ui, "Cancel"), "Stop exporting; a half-written file is removed").clicked() {
                     self.run(inv!("render.cancel"));
                 }
+            } else if let Some(what) = self.ctl.quip_sets.summary() {
+                // Hosted sets on their way (no Cancel: a send can't be stopped halfway).
+                ui.add_space(8.0);
+                ui.spinner();
+                ui.label(RichText::new(what).color(t.text_dim));
             } else if let Some(what) = self.ctl.transcribe_summary() {
                 ui.add_space(8.0);
                 ui.spinner();
@@ -3305,11 +3351,13 @@ impl StingerApp {
         for (i, m) in t.markers.iter().enumerate().filter(|_| inspector) {
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new(format!("{} {}", m.name, format_clock(m.at, true))).color(Tokens::get(ui.ctx()).marker));
-                if theme::hint(theme::small_button(ui, "Jump"), format!("Play from {} (or jump there while it plays)", m.name)).clicked() {
+                if theme::hint(icons::button(ui, icons::Glyph::Jump, "Jump", true, false), format!("Jump: play from {} (or jump there while it plays)", m.name)).clicked() {
                     actions.push(inv!("tile.jump", {"tile": id, "marker": format!("#{}", i + 1)}).into());
                 }
-                let remove = ui.add_enabled(!locked, theme::small(egui::Button::new("🗙")));
-                if theme::hint_or(theme::name(remove, &format!("Remove {}", m.name)), format!("Remove the marker {}", m.name), tips::LOCKED_WHY).clicked() {
+                // A gap, so a slip off Jump doesn't remove the marker.
+                ui.add_space(10.0);
+                let remove = icons::button(ui, icons::Glyph::Close, &format!("Remove {}", m.name), !locked, false);
+                if theme::hint_or(remove, format!("Remove the marker {}", m.name), tips::LOCKED_WHY).clicked() {
                     actions.push(inv!("tile.markerRemove", {"tile": id, "marker": format!("#{}", i + 1)}).into());
                 }
             });
@@ -3391,7 +3439,7 @@ impl StingerApp {
                         // decimals) and ✕ (D-211).
                         let gap = ui.spacing().item_spacing.x;
                         let offset = a.targets.get(i).filter(|_| a.kind == ActionKind::Play).map_or(0.0, |t| inspector::box_width(ui, &format!("+{:.2} s", t.offset)) + gap);
-                        let remove = inspector::box_width(ui, "🗙").max(theme::TARGET);
+                        let remove = 32.0;
                         let room = (ui.available_width() - offset - remove - gap).max(40.0);
                         ui.scope(|ui| {
                             ui.set_max_width(room);
@@ -3409,7 +3457,7 @@ impl StingerApp {
                                 actions.push(inv!("tile.action", {"tile": id, "targets": moved}).into());
                             }
                         }
-                        if theme::hint(theme::name(theme::small_button(ui, "🗙"), &format!("Remove {label}")), format!("Take {label} off the targets")).clicked() {
+                        if theme::hint(icons::button(ui, icons::Glyph::Close, &format!("Remove {label}"), true, false), format!("Take {label} off the targets")).clicked() {
                             let mut rest = current.clone();
                             rest.remove(i);
                             actions.push(inv!("tile.action", {"tile": id, "targets": rest}).into());
@@ -3948,6 +3996,7 @@ impl StingerApp {
         self.confirm_transcribe_window(ctx);
         self.update_window(ctx);
         self.quip_prompt_window(ctx);
+        self.hosted_frame(ctx);
         actions.extend(menu_commands.into_iter().map(|c: Cmd| Action::Run(c.into())));
         self.drop_overlay(ctx);
 
@@ -4208,16 +4257,19 @@ impl StingerApp {
     /// A set row's menu: on a right-click, or held open under the row by a `setmenu`
     /// script step (egui opens a context menu only at the pointer).
     fn set_row_menu(&self, resp: &egui::Response, set: Uuid, n_sets: usize, locked: bool, windowed: bool, actions: &mut Vec<Action>) {
+        // Worked out only while the menu shows: it reads the connected servers.
+        let hosted = || self.ctl.store.library.sets.iter().find(|s| s.id == set).map(|s| self.hosted_menu(s)).unwrap_or_default();
         if self.set_menu_script == Some(set) {
-            egui::Popup::menu(resp).open_memory(Some(egui::SetOpenCommand::Bool(true))).show(|ui| set_menu(ui, set, n_sets, locked, windowed, actions));
+            let m = hosted();
+            egui::Popup::menu(resp).open_memory(Some(egui::SetOpenCommand::Bool(true))).show(|ui| set_menu(ui, set, n_sets, locked, windowed, &m, actions));
         } else {
-            resp.context_menu(|ui| set_menu(ui, set, n_sets, locked, windowed, actions));
+            resp.context_menu(|ui| set_menu(ui, set, n_sets, locked, windowed, &hosted(), actions));
         }
     }
 }
 
 /// A set's context menu, in the sidebar of either theme.
-fn set_menu(ui: &mut Ui, set: Uuid, n_sets: usize, locked: bool, windowed: bool, actions: &mut Vec<Action>) {
+fn set_menu(ui: &mut Ui, set: Uuid, n_sets: usize, locked: bool, windowed: bool, hosted: &quip_sets::HostedMenu, actions: &mut Vec<Action>) {
     if theme::hint(ui.button("Rename"), "Rename this set in the sidebar").clicked() {
         actions.push(Action::StartRename(set));
     }
@@ -4244,6 +4296,8 @@ fn set_menu(ui: &mut Ui, set: Uuid, n_sets: usize, locked: bool, windowed: bool,
     if theme::hint(ui.button(label), tip).clicked() {
         actions.push(Invocation::new(cmd, json!({"set": set})).into());
     }
+    // Push, Pull, Upload and Unlink (hosted sets, D-310).
+    quip_sets::menu_items(ui, set, locked, hosted, actions);
 }
 
 /// Enter or Space pressed (not repeated, no modifiers) while `resp` has keyboard focus.

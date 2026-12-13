@@ -109,14 +109,14 @@ impl Drop for Input {
 impl Input {
     /// The inputs' names, and the system default input's.
     pub fn devices() -> (Vec<String>, Option<String>) {
-        let host = cpal::default_host();
+        let host = crate::audio::input_host();
         let names = host.input_devices().map(crate::audio::device_names).unwrap_or_default();
         (names, host.default_input_device().and_then(|d| crate::audio::device_name(&d)))
     }
 
     /// Open `device` (by name, else the system default). `voice` is the mixer's flag.
     pub fn open(device: Option<&str>, voice: Arc<AtomicBool>) -> Result<Input> {
-        let host = cpal::default_host();
+        let host = crate::audio::input_host();
         let dev = match device {
             Some(name) => host
                 .input_devices()?

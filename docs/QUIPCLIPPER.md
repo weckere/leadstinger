@@ -275,6 +275,98 @@ first look brings up the system's Local Network permission prompt.
 A QuipClipper that's deliberately reachable only on a tailnet or behind a VPN should leave
 advertising off: an advertisement tells the whole local network it's there.
 
+## Hosted sets
+
+QuipClipper 0.12 and later keep LeadStinger sets on the server ("Hosted sets" in its
+`docs/API.md`): one set each, unpacked, its clips and pictures named by content
+(`media/<sha256>.<ext>`), with a revision that every change raises by one. LeadStinger
+lists them, opens one as a local set, and pulls and pushes when you ask; nothing syncs by
+itself. In the app it's the QuipClipper window's **Sets** tab and a set's menu; from a
+shell, the `quip.sets.*` commands (docs/CLI.md).
+
+- **The Sets tab** (QuipClipper window, beside Clips) lists the server's hosted sets:
+  name, tiles, size, when it changed, and how each stands against your copy (not opened,
+  in step, changes to push, newer on the server, both changed, gone from the server).
+  **Open** downloads one as a new linked set; **Show** selects the one you opened. A row
+  you opened has Pull, Push and Unlink on a right-click.
+- **The set's menu** (right-click a set) has **Push to QuipClipper**, **Pull from
+  QuipClipper** and **Unlink from QuipClipper** for a linked set (**Upload as New** once
+  the server has lost it), and **Upload to QuipClipper** for one that isn't linked.
+- **The mark.** A linked set shows a chain link beside its name in the setlist; its hover
+  text names the server, the revision and how the set stands. The mark turns the accent
+  colour when the server's copy is newer, both changed, or the server lost it.
+- **It asks** only about what you started in the window (a script never gets asked):
+  - the first time you push or upload to a server, it says where the set and its audio
+    are going, as Transcribe does; you're asked once for each server, and Disconnect
+    forgets that, with the token;
+  - a push the server refuses because its copy changed: **Keep Mine** (push over it),
+    **Take Theirs** (pull it), **Keep Both** (open theirs as a second set; yours stays,
+    unlinked);
+  - a pull over changes you made: **Pull and Discard Mine** or **Keep Both**, naming any
+    action targets into other sets the pull would lose;
+  - tiles that can't come along: go on without them, or not (once you've said go on, the
+    next choice goes on without them too).
+
+  Cancel has the keyboard focus in each, so Space or Enter meant for the board cancels.
+  A prompt that comes while another is up waits its turn, and one answered after its set
+  was removed, unlinked or linked elsewhere does nothing and says so. Undo after Keep Both
+  takes the second set away; yours stays unlinked (Undo never changes a link).
+- **What it asks the server.** Opening the QuipClipper window asks the server it shows
+  (the first connected one, until you pick another) for the list once (`GET /api/sets`
+  with its ETag, so an unchanged list costs a `304`), and so do Refresh, the Sets tab's
+  first look at another server, and the end of a transfer you started; switching tabs
+  doesn't ask again. It never asks on a timer and never downloads by itself. When you
+  edit a linked set, its state is worked out again from the list it has. Transfers run in
+  the background, named in the status bar with their progress.
+
+```bash
+leadstinger-cli quip.sets.list                     # the server's sets and how each stands
+leadstinger-cli quip.sets.open 0f1e2d3c4b5a6978    # download one as a new linked set
+leadstinger-cli quip.sets.push Stage              # send your changes
+leadstinger-cli quip.sets.pull Stage              # take the server's
+leadstinger-cli quip.sets.upload "My Set"          # put a local set on the server
+leadstinger-cli quip.sets.unlink Stage            # forget the link; nothing is deleted
+```
+
+- **The link.** A set opened or uploaded remembers its server, the hosted set's id, the
+  revision it was last pulled or pushed at, and a digest of what it held then, in
+  `Library.json` (never a token, never in a set file: an exported or duplicated set is
+  unlinked). Undo doesn't change the link.
+- **State.** `quip.sets.list` and `quip.sets.status` compare the server's revision with
+  the link's, and the set's digest now with the one kept: `in_step`, `local_changes`,
+  `server_newer`, `both_changed`, or `gone` when the server no longer has it. The list is
+  asked for with its ETag, so looking again costs little.
+- **Open** fetches the set's clips by hash (ones your library has are copied, not
+  downloaded) and imports it after your sets. A set with a theme comes as one set file,
+  since only that carries the theme, which is installed (not put in use).
+- **Pull** replaces the set's tiles and settings in place: the same set, in the same
+  place, and a tile whose clip and title didn't change keeps its identity, so MIDI and key
+  bindings and action tiles elsewhere still reach it. One undo step. A locked set isn't
+  pulled. If you changed the set since the last pull or push, or while it downloaded, it's
+  refused (code `local_changes`) unless you say `discard`.
+- **Nothing is lost quietly.** If a tile of the server's copy can't be read here, an open
+  or pull changes nothing (code `incomplete`, naming the tiles) unless you say `partial`;
+  a set opened or pulled that way never shows as in step. A push or upload with tiles
+  whose audio is missing here is refused (code `missing_audio`) unless `partial` sends
+  the set without them, which removes them from the server's copy.
+- **Push** asks the server for its copy's revision first. If someone changed it since your
+  last pull or push, nothing is exported or sent and you get code `conflict` with both revisions
+  (also when someone pushes in the moment between): pull with `discard` to take theirs,
+  or push with `overwrite` to replace it. Then only the clips and pictures the server's
+  copy doesn't have go up, and the set's manifest after them, so renaming a tile in a
+  150 MB set sends a few kilobytes. With a user theme in use the whole set file goes
+  instead, since the theme travels only in a set file, and so it does to a server
+  without the clip and manifest endpoints. Action targets into your other sets can't go
+  along (a hosted set holds one set): they're left out of what is sent, and your local
+  set keeps them.
+- **Upload** puts a local set on the server as a new hosted set, as one set file, and
+  links them; a set whose hosted copy is gone can be uploaded again this way.
+- With the window open, transfers run in the background and the command answers with a
+  job at once (`jobs` in `quip.sets.list` shows its progress and result); from the CLI
+  with the app closed, each command waits for its transfer.
+- Pairing still asks for no scopes, so QuipClipper gives LeadStinger full access, the
+  sets API included; a token with only some scopes needs `sets.read` and `sets.write`.
+
 ## Safety
 
 - **Only connected servers**, and nothing on the network before you say so. A link naming
@@ -304,7 +396,20 @@ advertising off: an advertisement tells the whole local network it's there.
   refused. Pairing's requests follow no redirect at all. A transcription upload (and its
   cancel) follows only a 307 or 308 on the same server, which keep the body; any other
   redirect is refused rather than turned into a GET.
-- **At most 1 GB** per clip; a web page or JSON where a clip should be is refused.
+- **At most 1 GB** per clip; a web page or JSON where a clip should be is refused. A
+  hosted set is at most 8 GB, as a set file is, and its list and manifest are read with
+  caps too.
+- **Hosted sets' clips must match their names.** Every clip or picture downloaded for a
+  hosted set must hash (SHA-256) to the name the manifest gives it, and a manifest path
+  that isn't `media/<sha256>.<ext>` is refused; otherwise nothing is added or changed.
+  Uploads and pushes (each clip and the manifest of an incremental push too), like
+  transcription uploads, follow only a 307 or 308 on the same server. A push or upload
+  sends no clip over 1 GB and no set over 8 GB, the whole set counted however much of it
+  the server has already (code `too_big`, before anything is sent), so what goes up can
+  always be opened again.
+- **Writing to the server is a choice.** `quip.sets.push`, `quip.sets.upload` and
+  `quip.sets.pull` with `discard` (anything but a plain false) are refused by `--safe` (so `leadstinger-cli serve`
+  clients that asked for it) and by the MCP server without `--allow-destructive`.
 - **The tokens** are kept in `quip-servers.json` in the library's data folder, readable
   only by you (0600; tightened again if something loosens it), never in `Library.json` or
   a set file, and never shown in messages, errors or `quip.list`. `--token -` keeps a

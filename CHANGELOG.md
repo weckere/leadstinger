@@ -6,6 +6,103 @@ All notable changes to LeadStinger. The format follows
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-13
+
+### Added
+
+- **PipeWire outputs on Linux.** Where PipeWire runs, LeadStinger plays to it directly
+  and lists its sinks by name (speakers, headphones, Bluetooth, virtual sinks) for Main,
+  each Output and Preview, so a tile can go to any sink without ALSA config. Without
+  PipeWire it uses ALSA as before; `LEADSTINGER_AUDIO=alsa` keeps it there. Libraries
+  that name ALSA devices still play to them. `device.list` and `output.list` say which
+  audio system is in use (`audio`). The microphone input stays on ALSA. This is in the
+  Nix package and source builds; the AppImage and the tarball stay on ALSA, so they still
+  start without libpipewire. Building from source now needs `libpipewire-0.3` (or
+  `--no-default-features`).
+
+- **OSC keys for a show of many sets.** `/ls/set "Name"` (or `"#3"`, or a number) jumps to
+  a set, `/ls/set/next` and `/ls/set/prev` step through them, and
+  `/ls/set/2/tile/3/trigger` plays a set's slot whichever set is up, so Companion keys
+  need only a plain argument. Feedback adds `/ls/set/position`, `/ls/sets` and every
+  set's name (`/ls/set/S/name`), for set keys that label themselves and light while
+  their set is up. Everywhere a tile is named, `Set Name/#3` (or
+  `#2/#3`) is that set's third tile. `scripts/osc-show-check.py` plays a Companion page's
+  part against a running app and checks the feedback; `scripts/make-farrago-show.py`
+  writes a synthetic show of Farrago-style exports to try an import at full size.
+- **Steps that use earlier steps' results.** In a script or `batch.run`, `{"$step": n}` in a
+  step's parameters stands for what step n returned as its `id`, and `{"$step": n, "get":
+  "added.0"}` for any field of its result; a script can create a set and fill it in one
+  undo step. In the Python client, a command inside `ls.batch()` returns such a reference.
+- **Hosted sets from QuipClipper.** A QuipClipper (0.12 or later) can keep sets on its
+  server. `quip.sets.list` shows them and how each stands against your copy,
+  `quip.sets.open` downloads one as a linked set, `quip.sets.pull` and `quip.sets.push`
+  bring changes down and up with a revision check (a conflict is an error naming both
+  revisions; `discard` and `overwrite` decide), `quip.sets.upload` puts a local set on
+  the server, and `quip.sets.unlink` forgets the link. Nothing syncs by itself.
+- **Hosted sets in the window.** The QuipClipper window has a Sets tab beside the clips:
+  each hosted set's name, tiles, size, when it changed and how it stands against your
+  copy, with Open. A set's menu has Push, Pull, Upload and Unlink, and a linked set shows
+  a chain-link mark with hover text in the setlist. The first push or upload to a server
+  says where the audio is going; a refused push offers Keep Mine, Take Theirs or Keep
+  Both (naming action targets Take Theirs loses), and a pull over your changes asks
+  first; prompts wait their turn, and one answered after its set changed link does
+  nothing. Opening the window checks the server's list once; nothing downloads by
+  itself. `view.quip` takes `tab`, `quip.sets.list` takes
+  `cached`, and push and upload take `confirmed`.
+
+### Changed
+
+- **The inspector is regrouped, with icon buttons.** The name comes first,
+  then the emoji, a picture icon and the colour; under the waveform, To start, Preview
+  and Fade Out are icons and Edit is an accent button; the pad options are one row of
+  six icon toggles with their names on hover; the volume is the Mute speaker and the
+  slider; Record and Remove are a red dot and a red bin beside Replace Audio…. Small
+  actions became icons too: a turning arrow for 1×, 0, Reset and Default, a cross for
+  Clear and removing a marker or target, a flag for Jump, and in the waveform editor
+  Preview and the zoom (to fit, to the trim, to the selection, in, out). Every icon says
+  what it does in its hover text and keeps its name for screen readers; a toggled one
+  shows a bar under its glyph, not only the accent colour. Grid and List in a set's
+  settings are icons, as in the bottom bar. Scripts that find controls by their
+  accessibility name: hotkey Clear is now "Clear hotkey", the pads-and-keys Clear "Clear
+  pads and keys", the Sound tab's Reset "Reset Trim", the editor's Fit "Zoom to fit" and
+  Trim "Zoom to trim".
+- **The waveform editor has a toolbar and a transport.** A toolbar of captioned icons
+  across the top (the zoom; at the cursor Add Marker, Start Here, End Here and Reset
+  Trim, the inspector's turning arrow; with the selection Trim to, Vamp, Play and Clear;
+  Snap as a toggle key) replaces the Cursor and Selection row and the Snap checkbox; a
+  centred transport under the waveform (the time, To start, a big Preview, the length)
+  replaces the small play button in the header, and the inspector's Preview goes plain
+  while the editor is open; Close Editor is a cross at the top right. The trim, vamp,
+  cursor and marker times sit in columns across the width, so they fit a 1500×900
+  window. Samples per point and the sample rate moved into hover text. Disabled icons are
+  the same drawing at lower contrast, enabled ones are drawn bolder, and a marker's name
+  no longer runs into the VAMP label. The editor's To start restarts only a preview,
+  through the new `tile.preview restart` (refused with `not_previewing` while the tile
+  plays live), and the transport shows while the waveform loads. Snap and the cursor are
+  kept while the editor's sound reloads (they were reset before).
+- **Captions under the pad options.** The inspector's six option keys have
+  small words under them, as the editor's toolbar does: Loop, Solo, Pause, 1-shot, Hold
+  and Off in the inspector's column, the full names where they fit, none where even
+  those wouldn't. Their names for screen readers are unchanged.
+
+- **Pushing a hosted set sends only what changed.** `quip.sets.push` first asks the
+  server for its copy's revision, so a push that would conflict is refused at once
+  instead of after uploading the whole set. Then it sends only the clips and pictures
+  the server doesn't have, and the set's manifest: renaming a tile in a 150 MB set sends
+  a few kilobytes. A library with a user theme in use, or a server without those
+  endpoints, still gets the whole set file. The result says how it went (`mode`,
+  `media_sent`, `media_held`, `bytes_sent`), and the status bar counts the bytes really
+  sent.
+
+- **A pad always gets a key when its row has one free.** A pad whose slot's key is set by
+  hand on another pad used to have no key; it now takes the next free key in the same
+  keyboard row.
+
+### Fixed
+
+- **Panel: a long title no longer runs off the pad's rounded corner.** On a pad with its
+  time at the top, the title's lines now start clear of the rounded bottom-left corner.
+
 ## [0.4.0] - 2026-11-22
 
 ### Added
@@ -1024,7 +1121,8 @@ The first public release.
   binds can fire clips from anywhere.
 - A Nix flake with a package, a dev shell, the NixOS module and a VM test.
 
-[Unreleased]: https://github.com/weckere/leadstinger/compare/v0.3.2...HEAD
+[Unreleased]: https://github.com/weckere/leadstinger/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/weckere/leadstinger/releases/tag/v0.5.0
 [0.4.0]: https://github.com/weckere/leadstinger/releases/tag/v0.4.0
 [0.3.2]: https://github.com/weckere/leadstinger/releases/tag/v0.3.2
 [0.3.1]: https://github.com/weckere/leadstinger/releases/tag/v0.3.1

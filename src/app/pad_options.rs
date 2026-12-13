@@ -2,13 +2,13 @@
 //! (D-251). Their icons are our own, drawn with the painter in whatever colour the theme
 //! gives (D-146), so they need no font and look the same in Console and Panel. A pad's
 //! face shows the badges for Mute, Loop, Hold, Pausable and One-shot, and one for an end
-//! fade-out (D-168); the inspector has a row of toggle buttons, and Mute's speaker beside
+//! fade-out (D-168); the inspector has a row of icon toggle keys, and Mute's speaker beside
 //! the volume slider.
 
 use crate::model::Tile;
 use crate::theme::{self, Tokens};
 use eframe::egui::accesskit::{Role as AxRole, Toggled};
-use eframe::egui::{self, pos2, vec2, Color32, Painter, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, Vec2};
+use eframe::egui::{self, pos2, vec2, Color32, Painter, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui};
 use std::f32::consts::TAU;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,8 +24,7 @@ pub enum PadOption {
 }
 
 impl PadOption {
-    /// The inspector's row of big toggle buttons, in order; Disabled is a smaller one
-    /// (or, three by three, the sixth: `option_row`).
+    /// The inspector's row of icon toggles, in order; Disabled is the sixth (`option_row`).
     pub const ROW: [PadOption; 5] = [PadOption::Loop, PadOption::Solo, PadOption::Pausable, PadOption::OneShot, PadOption::Hold];
 
     /// The badges a pad's face can show, right to left from its corner: Mute nearest it,
@@ -41,6 +40,16 @@ impl PadOption {
             PadOption::Hold => "Hold",
             PadOption::Disabled => "Disabled",
             PadOption::Muted => "Mute",
+        }
+    }
+
+    /// The caption under its key where the whole name doesn't fit (the inspector's column).
+    pub fn short(self) -> &'static str {
+        match self {
+            PadOption::Pausable => "Pause",
+            PadOption::OneShot => "1-shot",
+            PadOption::Disabled => "Off",
+            other => other.label(),
         }
     }
 
@@ -363,22 +372,12 @@ pub fn paint_solo_ring(p: &Painter, rect: Rect, corners: egui::CornerRadius, col
     p.rect_stroke(rect.shrink(5.5), inset(corners, 5.5), Stroke::new(1.0_f32, theme::with_alpha(Color32::BLACK, 0.55)), StrokeKind::Inside);
 }
 
-/// One option as a toggle button: its icon over its name, lit in the accent when on.
-/// `on` is `None` when a multiple selection is mixed. `small` is the Disabled toggle: the
-/// icon beside the name, one line high.
-pub fn option_button(ui: &mut Ui, opt: PadOption, on: Option<bool>, width: f32, small: bool) -> egui::Response {
-    let size = if small { vec2(width, theme::TARGET.max(26.0)) } else { vec2(width, BIG_H) };
-    option_button_sized(ui, opt, on, size, small)
-}
-
-/// The big option buttons' height in a row of five; three by three they're a little
-/// shorter, so the two rows take about the room of the row and Disabled (D-211).
-const BIG_H: f32 = 52.0;
-const GRID_H: f32 = 46.0;
-
-fn option_button_sized(ui: &mut Ui, opt: PadOption, on: Option<bool>, size: Vec2, small: bool) -> egui::Response {
+/// One option as a wide toggle button, its icon beside its name, lit in the accent when
+/// on: the action tile's Disabled, alone on its row. `on` is `None` when a multiple
+/// selection is mixed.
+pub fn option_button(ui: &mut Ui, opt: PadOption, on: Option<bool>, width: f32) -> egui::Response {
     let t = Tokens::get(ui.ctx());
-    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, theme::TARGET.max(26.0)), Sense::click());
     let lit = on == Some(true);
     let fill = if lit {
         t.accent
@@ -387,7 +386,7 @@ fn option_button_sized(ui: &mut Ui, opt: PadOption, on: Option<bool>, size: Vec2
     } else {
         t.key
     };
-    let ink = if lit { theme::ink_on(t.accent) } else { theme::ink_on(fill) };
+    let ink = theme::ink_on(fill);
     let p = ui.painter();
     p.rect_filled(rect, 6.0, fill);
     if on.is_none() {
@@ -395,40 +394,16 @@ fn option_button_sized(ui: &mut Ui, opt: PadOption, on: Option<bool>, size: Vec2
         p.rect_stroke(rect, 6.0, Stroke::new(1.5_f32, t.accent), StrokeKind::Inside);
     }
     let font = egui::TextStyle::Button.resolve(ui.style());
-    // Mixed shows in the accent edge, the hover text and the accessible state; a mark
-    // after the name crowded a narrow button (t-m22-panel-outline-rows).
-    let label = opt.label().to_owned();
-    if small {
-        let icon = 15.0;
-        let g = p.layout_no_wrap(label.clone(), font, ink);
-        let left = rect.center().x - (icon + 6.0 + g.size().x) / 2.0;
-        paint_icon(p, pos2(left + icon / 2.0, rect.center().y), icon, opt, ink);
-        p.galley(pos2(left + icon + 6.0, rect.center().y - g.size().y / 2.0), g, ink);
-    } else {
-        // A narrow button (the inspector at its default width, D-203) shrinks a label
-        // that wouldn't fit, a little.
-        let at = |size: f32, text: &str| p.layout_no_wrap(text.to_owned(), egui::FontId::new(size, font.family.clone()), ink);
-        let mut size = font.size * 0.92;
-        let room = rect.width() - 6.0;
-        let w = at(size, &label).size().x;
-        if w > room {
-            size = (size * room / w).max(font.size * 0.75);
-        }
-        let g = at(size, &label);
-        // The icon over the name, a gap between them, the two centred together by their
-        // ink: the line's ascender to its descender, the same for every name, so a row's
-        // labels share a baseline. A tall face (Panel's) leaves the icon less room; one
-        // too short to read is left out (t-m22-panel-outline-rows).
-        let line = theme::galley_ink(&at(size, "Hp"));
-        let (pad, gap) = (5.0, 4.0);
-        let icon = (rect.height() - 2.0 * pad - gap - line.height()).min(20.0);
-        let icon = if icon >= 11.0 { icon } else { 0.0 };
-        let top = rect.center().y - (icon + if icon > 0.0 { gap } else { 0.0 } + line.height()) / 2.0;
-        if icon > 0.0 {
-            paint_icon(p, pos2(rect.center().x, top + icon / 2.0), icon, opt, ink);
-        }
-        let ink_top = top + if icon > 0.0 { icon + gap } else { 0.0 };
-        p.galley(pos2(rect.center().x - g.size().x / 2.0, ink_top - line.top()), g, ink);
+    let icon = 15.0;
+    let g = p.layout_no_wrap(opt.label().to_owned(), font, ink);
+    let left = rect.center().x - (icon + 6.0 + g.size().x) / 2.0;
+    paint_icon(p, pos2(left + icon / 2.0, rect.center().y), icon, opt, ink);
+    let text_w = g.size().x;
+    p.galley(pos2(left + icon + 6.0, rect.center().y - g.size().y / 2.0), g, ink);
+    if lit {
+        // A bar under the name, so being on doesn't show by colour alone.
+        let y = rect.bottom() - 3.0;
+        p.line_segment([pos2(left, y), pos2(left + icon + 6.0 + text_w, y)], Stroke::new(2.0_f32, ink));
     }
     let resp = theme::role(resp, AxRole::Button, opt.label(), on);
     if on.is_none() {
@@ -458,44 +433,58 @@ pub fn mute_toggle(ui: &mut Ui, on: Option<bool>) -> egui::Response {
         resp.ctx.accesskit_node_builder(resp.id, |n| n.set_toggled(Toggled::Mixed));
     }
     let tip = match on {
-        None => format!("{} (some of these are muted, some aren't)", PadOption::Muted.tip()),
+        None => format!("Mute: {} (some of these are muted, some aren't)", PadOption::Muted.tip()),
         Some(true) => "Muted: it plays at no level. Click to hear it again at its volume".to_owned(),
-        Some(false) => PadOption::Muted.tip().to_owned(),
+        Some(false) => format!("Mute: {}", PadOption::Muted.tip()),
     };
     theme::hint(resp, tip)
 }
 
-/// The inspector's options: the big toggle buttons in a row, then a smaller Disabled; in
-/// a column too narrow for five (the default width, D-211), three by three with Disabled
-/// as the sixth big button. `state` gives each option's value (`None` when a selection
-/// is mixed); returns the option clicked, if any.
+/// Which words go under the option keys, each key `w` across (`width` measures a
+/// caption): the names when every one fits its own key, else the short words, else none.
+pub(super) fn caption_words(w: f32, width: impl Fn(&str) -> f32) -> Option<fn(PadOption) -> &'static str> {
+    let opts = PadOption::ROW.into_iter().chain([PadOption::Disabled]);
+    let fits = |words: fn(PadOption) -> &'static str| opts.clone().all(|o| width(words(o)) <= w);
+    if fits(PadOption::label) {
+        Some(PadOption::label)
+    } else if fits(PadOption::short) {
+        Some(PadOption::short)
+    } else {
+        None
+    }
+}
+
+/// The inspector's options (2026-12-12): one row of six icon toggle keys,
+/// Loop, Solo, Pausable, One-shot, Hold and Disabled, each named and described in its
+/// hover text, lit in the accent with a bar under the glyph when on. `state` gives each
+/// option's value (`None` when a selection is mixed); returns the option clicked, if any.
 pub fn option_row(ui: &mut Ui, state: impl Fn(PadOption) -> Option<bool>) -> Option<PadOption> {
     let mut clicked = None;
     let gap = 6.0;
-    let avail = ui.available_width();
-    // Five across when each gets at least 50 px (the labels shrink a little to fit).
-    let five = (avail - 4.0 * gap) / 5.0 >= 50.0;
-    let per_row = if five { 5 } else { 3 };
-    let w = ((avail - (per_row as f32 - 1.0) * gap) / per_row as f32).floor();
-    let big: Vec<PadOption> = if five { PadOption::ROW.to_vec() } else { PadOption::ROW.into_iter().chain([PadOption::Disabled]).collect() };
-    for chunk in big.chunks(per_row) {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = gap;
-            let h = if five { BIG_H } else { GRID_H };
-            for &opt in chunk {
-                if option_button_sized(ui, opt, state(opt), vec2(w, h), false).clicked() {
-                    clicked = Some(opt);
-                }
+    let opts: Vec<PadOption> = PadOption::ROW.into_iter().chain([PadOption::Disabled]).collect();
+    let w = ((ui.available_width() - (opts.len() as f32 - 1.0) * gap) / opts.len() as f32).floor().clamp(theme::TARGET, 56.0);
+    // Captions under the keys: the names when every one fits the
+    // width of its own key, else the short words, else (a narrower column) none, rather
+    // than clipped or crowding the next key.
+    let words = caption_words(w, |text| super::icons::caption_width(ui, text));
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = gap;
+        for opt in opts {
+            let on = state(opt);
+            let caption = words.map(|f| f(opt));
+            let resp = super::icons::with_caption(ui, caption, w, |ui| {
+                super::icons::toggle_key(ui, vec2(w, 32.0), on, opt.label(), 18.0, |p, c, size, ink| paint_icon(p, c, size, opt, ink))
+            });
+            let tip = match on {
+                None => format!("{}: {} (some of these have it, some don't)", opt.label(), opt.tip()),
+                Some(true) => format!("{} (on): {}", opt.label(), opt.tip()),
+                Some(false) => format!("{}: {}", opt.label(), opt.tip()),
+            };
+            if theme::hint(resp, tip).clicked() {
+                clicked = Some(opt);
             }
-        });
-    }
-    if five {
-        ui.horizontal(|ui| {
-            if option_button(ui, PadOption::Disabled, state(PadOption::Disabled), (w * 1.6).min(avail), true).clicked() {
-                clicked = Some(PadOption::Disabled);
-            }
-        });
-    }
+        }
+    });
     clicked
 }
 

@@ -36,12 +36,14 @@ shot() {
         "$bin"
 }
 
-# Game Night (grid): the intro music, the crowd bed and a spoken line playing.
+# Game Night (grid): the intro music, the crowd bed and a spoken line playing. The
+# first shot (Console) keeps the inspector open on the intro, with its fades set.
 grid="hide:inspector,play:0,play:10,play:12"
+fades="fades:0,play:0,play:10,play:12,select:0,tab:play"
 # Theatre Cues (list): GO has started the preshow music.
 list="set:1,hide:inspector,go"
 
-shot console-grid "console,$grid"
+shot console-grid "console,$fades"
 shot panel-grid "panel,$grid"
 shot console-list "console,$list"
 shot panel-list "panel,$list"

@@ -51,6 +51,20 @@ done; `--keep-going` runs the rest and keeps what worked. As with undo, settings
 and playback aren't put back. A step that starts an export, a transcription or an import
 isn't waited for inside the batch; `run` waits for it afterwards, as a single command does.
 
+A step can use what an earlier step returned. In its `params`, `{"$step": n}` stands for
+step n's `id` (what `set.create` or `tile.duplicate` returns), and `{"$step": n, "get":
+"added.0"}` for any field of its result, by a dotted path where numbers index lists:
+
+```
+{"command": "set.create", "params": {"name": "Encore"}}
+{"command": "tile.add", "params": {"paths": ["/clips/bow.wav"], "set": {"$step": 1}}}
+{"command": "tile.set", "params": {"tile": {"$step": 2, "get": "added.0"}, "title": "Bow"}}
+```
+
+A reference must name an earlier step; one to a step that failed (with `--keep-going`), or
+to a field its result doesn't have, fails that step. `--safe` checks what a reference
+became, so it can't smuggle in a file outside `--allow-dir`.
+
 To see what a script would change first, add `--dry-run`:
 
 ```
@@ -65,7 +79,9 @@ imports, recordings or playback); `batch.run` with `dryRun: true` is the same fo
 
 A tile can be named by its id, its title (case doesn't matter; the current set is
 searched first), `Set Name/Tile Title`, `key:q` (the tile with that hotkey in the
-current set) or `#3` (the third tile in the current set). A set can be named by its id,
+current set), `#3` (the third tile in the current set) or `Set Name/#3` (the third tile
+in that set, whichever set is up; `#2/#3` is the second set's third; a tile really titled
+`Set Name/#3` wins). A set can be named by its id,
 its name or `#2`. A name that matches more than one is refused, and the candidates are
 listed.
 
@@ -257,7 +273,10 @@ the current set, and an argument of 1 or more is a press, below 1 a release.
 |---|---|---|
 | `/ls/tile/N/trigger` | `[f]` | tile N, as its hotkey would |
 | `/ls/key/K` | `[f]` | the tile with hotkey K |
-| `/ls/trigger` | `s:tile [f]` | a tile by name, id or Set/Title |
+| `/ls/trigger` | `s:tile [f]` | a tile by name, id, Set/Title or Set/#N |
+| `/ls/set` | `s:set` or `f` | `set.select`: a set by name, id or `#N`, or a number (its position; 0 does nothing, so a key's release is ignored) |
+| `/ls/set/next`, `/ls/set/prev` | `[f]` | `set.next` / `set.prev`, on the press; they stop at the last and first set |
+| `/ls/set/S/tile/N/trigger` | `[f]` | tile N of set S (both positions), as its hotkey would, without changing the current set |
 | `/ls/play`, `/ls/stop`, `/ls/playon` | `s:tile` | `tile.play` / `tile.stop` / `tile.playOn` (`/ls/release`, its old name, still works) |
 | `/ls/jump` | `s:tile s:marker` | `tile.jump` |
 | `/ls/go` | | `cue.go` |
@@ -273,7 +292,10 @@ every five seconds:
 | Address | Value |
 |---|---|
 | `/ls/set` | `s` the current set's name |
-| `/ls/tiles` | `f` how many tiles it has |
+| `/ls/set/position` | `f` its position, from 1 |
+| `/ls/sets` | `f` how many sets there are |
+| `/ls/set/S/name` | `s` set S's name, for every set: keys that jump to a set can show its name |
+| `/ls/tiles` | `f` how many tiles the current set has |
 | `/ls/tile/N/state` | `f` 0 stopped, 1 playing, 2 paused |
 | `/ls/tile/N/title` | `s` |
 | `/ls/tile/N/color` | `s` the colour's name (`red`, `blue`, ...) |

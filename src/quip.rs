@@ -35,6 +35,7 @@ use url::Url;
 pub mod clips;
 pub mod discover;
 pub mod pair;
+pub mod sets;
 pub mod transcribe;
 pub mod watch;
 
@@ -410,6 +411,9 @@ struct Entry {
     /// The server's own id (`/api/config`), so it's known under another address too.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     server_id: Option<String>,
+    /// The window asked before sending sets here the first time, and was told yes (D-323).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    sets_confirmed: bool,
 }
 
 /// How a server is connected: its token if it has one (a paired one, or QC_API_TOKEN),
@@ -524,7 +528,8 @@ pub fn connect_with(data_dir: &Path, server: &str, how: Connection) -> Result<St
     update(data_dir, |all| {
         // A new token for a server keeps where its new clips were last seen.
         let seen = all.servers.get(&server).and_then(|e| e.seen.clone());
-        all.servers.insert(server.clone(), Entry { token: how.token, added, seen, client_id: how.client_id, server_id: how.server_id });
+        let sets_confirmed = all.servers.get(&server).is_some_and(|e| e.sets_confirmed);
+        all.servers.insert(server.clone(), Entry { token: how.token, added, seen, client_id: how.client_id, server_id: how.server_id, sets_confirmed });
         true
     })?;
     // Whether it transcribes is asked again (src/quip/transcribe.rs).
@@ -560,6 +565,8 @@ pub struct Listed {
     /// Whether the token came from pairing (and Disconnect revokes it).
     pub paired: bool,
     pub server_id: Option<String>,
+    /// Sending sets to it was confirmed (D-323).
+    pub sets_confirmed: bool,
 }
 
 /// The connected servers and how each is connected.
@@ -567,8 +574,26 @@ pub fn list_detail(data_dir: &Path) -> Result<Vec<Listed>, String> {
     Ok(load(data_dir)?
         .servers
         .into_iter()
-        .map(|(server, e)| Listed { server, added: e.added, token: e.token.is_some(), paired: e.client_id.is_some(), server_id: e.server_id })
+        .map(|(server, e)| Listed { server, added: e.added, token: e.token.is_some(), paired: e.client_id.is_some(), server_id: e.server_id, sets_confirmed: e.sets_confirmed })
         .collect())
+}
+
+/// Whether sending sets to `server` was confirmed in the window (D-323). A server that
+/// isn't connected never was: Disconnect forgets it with the token.
+pub fn sets_confirmed(data_dir: &Path, server: &str) -> Result<bool, String> {
+    Ok(load(data_dir)?.servers.get(server).is_some_and(|e| e.sets_confirmed))
+}
+
+/// Remember that sending sets to `server` was confirmed. A server that isn't connected
+/// is left alone.
+pub fn confirm_sets(data_dir: &Path, server: &str) -> Result<(), String> {
+    update(data_dir, |all| match all.servers.get_mut(server) {
+        Some(e) if !e.sets_confirmed => {
+            e.sets_confirmed = true;
+            true
+        }
+        _ => false,
+    })
 }
 
 /// Where a server's new clips were last seen (`quip.new`), if ever.
@@ -712,8 +737,8 @@ fn get_with(url: &str, token: &str, headers: &[(&str, &str)]) -> Result<ureq::ht
 }
 
 /// A request with the token to a connected server (D-098): `GET` or `DELETE`, or `POST`
-/// with `body` (its content type and bytes), with QuipClipper's CSRF header. A redirect
-/// is followed only within the server, and a `POST` or `DELETE` only by a 307 or 308
+/// or `PUT` with `body` (its content type and bytes), with QuipClipper's CSRF header. A
+/// redirect is followed only within the server, and any but a `GET` only by a 307 or 308
 /// (which keep the method and body); the token never goes anywhere else. The answer is
 /// its status and JSON body (`null` when it isn't JSON), read up to `limit` bytes.
 pub(crate) fn send(method: &str, url: &str, token: &str, body: Option<(&str, &[u8])>, t: Timeouts, limit: u64) -> Result<(u16, Value), String> {
@@ -724,8 +749,9 @@ pub(crate) fn send(method: &str, url: &str, token: &str, body: Option<(&str, &[u
     for _ in 0..=MAX_REDIRECTS {
         let reached = |e: ureq::Error| format!("couldn't reach {}: {}", origin(&url), describe(&e));
         let resp = match (method, body) {
-            ("POST", Some((kind, bytes))) => {
-                let mut req = agent.post(url.as_str()).header("X-Quipclipper", "1").header("Content-Type", kind);
+            ("POST" | "PUT", Some((kind, bytes))) => {
+                let req = if method == "PUT" { agent.put(url.as_str()) } else { agent.post(url.as_str()) };
+                let mut req = req.header("X-Quipclipper", "1").header("Content-Type", kind);
                 for (k, v) in &auth {
                     req = req.header(*k, *v);
                 }
@@ -756,6 +782,69 @@ pub(crate) fn send(method: &str, url: &str, token: &str, body: Option<(&str, &[u
         }
     }
     Err("the server redirected too many times".into())
+}
+
+/// `POST` or `PUT` a whole file to a connected server with the token and QuipClipper's
+/// CSRF header (a hosted set's upload or replace, a clip for one). A redirect is followed
+/// only by a 307 or 308 within the server, sending the file again; the answer is read as
+/// for [`send`]. `sent`, when given, hears how many bytes of the file have gone so far
+/// (from 0 again when a redirect sends it again).
+pub(crate) fn send_file(method: &str, url: &str, token: &str, file: &Path, t: Timeouts, limit: u64, sent: Option<&dyn Fn(u64)>) -> Result<(u16, Value), String> {
+    let agent = agent_timed(t);
+    let mut url = Url::parse(url).map_err(|e| format!("bad URL {url}: {e}"))?;
+    let basic = format!("Basic {}", base64(format!("api:{token}").as_bytes()));
+    for _ in 0..=MAX_REDIRECTS {
+        let body = std::fs::File::open(file).map_err(|e| format!("reading {}: {e}", file.display()))?;
+        let size = body.metadata().map_err(|e| format!("reading {}: {e}", file.display()))?.len();
+        let mut body = Counted { inner: body, got: 0, sent };
+        let mut req = match method {
+            "POST" => agent.post(url.as_str()),
+            "PUT" => agent.put(url.as_str()),
+            _ => return Err(format!("can't send a file with {method}")),
+        }
+        .header("X-Quipclipper", "1")
+        .header("Content-Type", "application/octet-stream")
+        // Given, so the body goes with its length (not chunked) and a server can refuse
+        // one too big before reading it.
+        .header("Content-Length", size.to_string());
+        if !token.is_empty() {
+            req = req.header("X-API-Key", token).header("Authorization", &basic);
+        }
+        let resp = req.send(ureq::SendBody::from_reader(&mut body)).map_err(|e| format!("couldn't reach {}: {}", origin(&url), describe(&e)))?;
+        let status = resp.status().as_u16();
+        if !resp.status().is_redirection() {
+            let bytes = resp.into_body().with_config().limit(limit).read_to_vec().map_err(|e| format!("lost the connection to {} while it answered: {}", origin(&url), describe(&e)))?;
+            return Ok((status, serde_json::from_slice(&bytes).unwrap_or(Value::Null)));
+        }
+        if status != 307 && status != 308 {
+            return Err(format!("the server answered HTTP {status} (a redirect); the file wasn't sent again"));
+        }
+        let to = resp.headers().get("location").and_then(|l| l.to_str().ok()).and_then(|l| url.join(l).ok());
+        match to {
+            Some(to) if same_server(&url, &to) => url = to,
+            Some(to) => return Err(format!("the server sent the request on to {}, another host; it wasn't followed", origin(&to))),
+            None => return Err(format!("the server answered HTTP {status} without a usable Location")),
+        }
+    }
+    Err("the server redirected too many times".into())
+}
+
+/// A file being sent, telling `sent` how much of it has been read.
+struct Counted<'a> {
+    inner: std::fs::File,
+    got: u64,
+    sent: Option<&'a dyn Fn(u64)>,
+}
+
+impl std::io::Read for Counted<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        self.got += n as u64;
+        if let Some(f) = self.sent {
+            f(self.got);
+        }
+        Ok(n)
+    }
 }
 
 /// POST JSON to the server (pairing, D-133), with QuipClipper's CSRF header and no
@@ -1210,7 +1299,7 @@ pub fn command(c: &mut Controller, id: &str, params: &Value) -> Result<Value, Cm
         }
         "quip.list" => {
             let servers = list_detail(&data_dir).map_err(failed)?;
-            Ok(json!(servers.into_iter().map(|l| json!({"server": l.server, "added": l.added, "token": l.token, "paired": l.paired})).collect::<Vec<_>>()))
+            Ok(json!(servers.into_iter().map(|l| json!({"server": l.server, "added": l.added, "token": l.token, "paired": l.paired, "sets_confirmed": l.sets_confirmed})).collect::<Vec<_>>()))
         }
         "quip.pair" => {
             let res = pair_command(c, &data_dir, id, params);
@@ -1238,6 +1327,7 @@ pub fn command(c: &mut Controller, id: &str, params: &Value) -> Result<Value, Cm
             res
         }
         "quip.browse" | "quip.search" | "quip.new" | "quip.add" | "quip.preview" => clips::command(c, id, params),
+        _ if id.starts_with("quip.sets.") => sets::command(c, id, params),
         _ => Err(err("unknown_command", format!("no command {id:?}"))),
     }
 }

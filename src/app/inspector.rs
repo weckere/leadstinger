@@ -1,16 +1,37 @@
 //! The inspector (D-144, M22): a short column for the selected tile, several tiles or an
-//! action tile, or, with nothing selected, the current set's settings. Top to bottom, for
-//! a tile: its name and key, its picture and colour; the hero (the sound's waveform with
-//! the trim handles, playhead and meter, the transport, then position, Edit… and length);
-//! the pad options; the volume; the rest in tabs (Play, Sound, Cue, Control); and a
-//! footer pinned to the bottom with the file and Replace Audio…. In a locked set the
-//! inspector only plays and switches tabs: everything that would change the set is off.
+//! action tile, or, with nothing selected, the current set's settings. Its order and
+//! grouping are SPEC.md's (2026-12-12), with our own icon buttons that say what they do in their hover
+//! text. Top to bottom, for a tile: its name and key; its emoji, picture and colour; the
+//! hero (the sound's waveform with the trim handles, playhead and meter, the transport as
+//! icons, then position, Edit and length); a rule; the pad options as a row of icon
+//! toggles; the volume (Mute's speaker and the slider); a rule; the rest in tabs (Play,
+//! Sound, Cue, Control); and a footer pinned to the bottom with the file, Replace Audio…,
+//! Record and Remove. In a locked set the inspector only plays and switches tabs:
+//! everything that would change the set is off.
 
 use super::*;
 use crate::controller::InspectorTab;
+use icons::Glyph;
 
 /// The tile inspector's footer: a separator, the file's name and a row of buttons.
 const FOOTER_H: f32 = 74.0;
+
+/// The hero's transport keys: To start and Fade Out either side of the big Preview.
+const TRANSPORT: Vec2 = vec2(36.0, 30.0);
+
+/// The footer's Record and Remove keys.
+const FOOTER_KEY: Vec2 = vec2(34.0, 28.0);
+
+/// Record: a red dot in a ring of the button's own ink, so it shows on every fill (the
+/// red alone is faint on Panel's light pill).
+fn record_button(ui: &mut Ui, enabled: bool) -> egui::Response {
+    let red = Tokens::get(ui.ctx()).error;
+    let resp = icons::sized(ui, Glyph::Record, "Record", enabled, false, FOOTER_KEY, 12.0, Some(red));
+    // `sized` dims the dot when disabled; the ring follows the same rule.
+    let ring = if enabled { ui.style().interact(&resp).fg_stroke.color } else { theme::with_alpha(ui.visuals().widgets.inactive.fg_stroke.color, 0.4) };
+    ui.painter().circle_stroke(resp.rect.center(), 6.0, Stroke::new(1.5, ring));
+    resp
+}
 
 /// The widest readouts the tabs' sliders show, so each tab's rails line up (D-211).
 const PLAY_VALUES: [&str; 3] = ["10.0 s", STOP_FADE_ZERO, "−40.0 dB"];
@@ -62,7 +83,7 @@ impl StingerApp {
         ui.horizontal(|ui| {
             theme::section_head(ui, title);
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                let hide = theme::name(theme::small_button(ui, "🗙"), "Hide inspector");
+                let hide = icons::button(ui, Glyph::Close, "Hide inspector", true, false);
                 if theme::hint_keys(hide, "Hide the inspector, giving the board its room", "⌘/Ctrl+E").clicked() {
                     actions.push(inv!("view.inspector", {"open": false}).into());
                 }
@@ -85,14 +106,14 @@ impl StingerApp {
         let mut t = orig.clone();
         let set = self.ctl.store.library.locate(id).map(|(si, _)| si);
         let locked = self.inspector_head(ui, "TILE", set, actions);
-        let more_rows = self.footer_rows(ui, &t).len() as f32 - 1.0;
-        let footer = FOOTER_H + more_rows * (ui.spacing().interact_size.y + ui.spacing().item_spacing.y) + if self.import_line(&t).is_some() { 26.0 } else { 0.0 };
+        let footer = FOOTER_H + if self.import_line(&t).is_some() { 26.0 } else { 0.0 };
         egui::ScrollArea::vertical().id_salt("inspector").auto_shrink([false, false]).max_height((ui.available_height() - footer).max(120.0)).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 8.0;
             ui.add_enabled_ui(!locked, |ui| self.identity_row(ui, &mut t, true, actions));
             self.hero(ui, &mut t, locked, actions);
+            ui.separator();
             ui.add_enabled_ui(!locked, |ui| {
-                // The pad options as toggle buttons (D-144, D-145), Disabled under them.
+                // The pad options as a row of icon toggles (D-144, D-145), Disabled the sixth.
                 if let Some(opt) = pad_options::option_row(ui, |o| Some(o.get(&t))) {
                     let on = !opt.get(&t);
                     opt.set(&mut t, on);
@@ -101,6 +122,7 @@ impl StingerApp {
                     t.muted = !t.muted;
                 }
             });
+            ui.separator();
             let tab = self.tab_bar(ui, &InspectorTab::ALL, actions);
             // The Cue tab greys only its edits: a locked set still runs, so Play On and Jump play.
             ui.add_enabled_ui(!locked || tab == InspectorTab::Cue, |ui| match tab {
@@ -116,19 +138,14 @@ impl StingerApp {
         }
     }
 
-    /// The emoji and the name, with the tile's key beside them; under them the picture and
-    /// the colour.
+    /// The name, with the tile's key beside it; under it the emoji, the picture (an icon
+    /// key, `picture`) and the colour, grouped as SPEC.md lays out.
     fn identity_row(&self, ui: &mut Ui, t: &mut Tile, picture: bool, actions: &mut Vec<Action>) {
         let tokens = Tokens::get(ui.ctx());
         ui.horizontal(|ui| {
             let cap_font = theme::bold(12.0);
             let cap_w = t.hotkey.map_or(0.0, |k| (ui.painter().layout_no_wrap(k.label(), cap_font.clone(), tokens.key_text()).size().x + 8.0).max(26.0));
             let cap = if t.hotkey.is_some() { cap_w + ui.spacing().item_spacing.x } else { 0.0 };
-            // The emoji drawn before the title on the pad (D-253): only emoji stay.
-            let emoji = egui::TextEdit::singleline(&mut t.emoji).font(FontId::proportional(16.0)).desired_width(40.0).hint_text("☺");
-            if theme::hint(theme::name(theme::text_field(ui, emoji), "Emoji"), tips::EMOJI_TIP).changed() {
-                t.emoji = crate::model::emoji_only(&t.emoji);
-            }
             let field = egui::TextEdit::singleline(&mut t.title).font(FontId::proportional(16.0)).desired_width((ui.available_width() - cap).max(80.0));
             theme::hint(theme::name(theme::text_field(ui, field), "Title"), "The tile's title, shown on it and read out by screen readers");
             if let Some(k) = t.hotkey {
@@ -138,6 +155,11 @@ impl StingerApp {
             }
         });
         ui.horizontal(|ui| {
+            // The emoji drawn before the title on the pad (D-253): only emoji stay.
+            let emoji = egui::TextEdit::singleline(&mut t.emoji).font(FontId::proportional(16.0)).desired_width(40.0).hint_text("☺");
+            if theme::hint(theme::name(theme::text_field(ui, emoji), "Emoji"), tips::EMOJI_TIP).changed() {
+                t.emoji = crate::model::emoji_only(&t.emoji);
+            }
             if picture {
                 self.picture_button(ui, t, actions);
             }
@@ -151,8 +173,12 @@ impl StingerApp {
 
     /// Picture…: the tile's picture in a pop-up (choose, remove, under or over, fit, opacity).
     fn picture_button(&self, ui: &mut Ui, t: &mut Tile, actions: &mut Vec<Action>) {
-        let label = if t.image.is_some() { "Picture…" } else { "Add Picture…" };
-        let resp = theme::hint(theme::small_button(ui, label), "The picture shown on the tile: choose one, or how it sits (also drop an image file onto the tile)");
+        let (name, tip) = if t.image.is_some() {
+            ("Picture…", "Picture: the one shown on the tile, how it sits, or another (also drop an image file onto the tile)")
+        } else {
+            ("Add Picture…", "Add Picture: choose one to show on the tile (also drop an image file onto the tile)")
+        };
+        let resp = theme::hint(icons::button(ui, Glyph::Picture, name, true, false), tip);
         egui::Popup::from_toggle_button_response(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
             ui.set_width(300.0);
             theme::section_head(ui, "PICTURE");
@@ -160,8 +186,8 @@ impl StingerApp {
         });
     }
 
-    /// The hero (D-144): the waveform with its trim handles, playhead and meter; to start,
-    /// Preview (or Stop) and fade out; then the position, Edit… and the length.
+    /// The hero (D-144): the waveform with its trim handles, playhead and meter; To start,
+    /// Preview (or Stop) and Fade Out as icons; then the position, Edit and the length.
     fn hero(&self, ui: &mut Ui, t: &mut Tile, locked: bool, actions: &mut Vec<Action>) {
         let id = t.id;
         let open = self.ctl.editor == Some(id);
@@ -174,7 +200,7 @@ impl StingerApp {
         let recording_here = self.ctl.recording.as_ref().is_some_and(|r| r.tile == id);
         let tokens = Tokens::get(ui.ctx());
         // To start at the left, Fade Out at the right, and the big button filling the
-        // room between them, so a narrow column (D-211) never wraps its label. While this
+        // room between them, so a narrow column (D-211) has room for all three. While this
         // tile records, Stop Recording takes the whole row: it wouldn't fit between them,
         // and it's the one thing to press then (the pad itself still stops a playback).
         ui.horizontal(|ui| {
@@ -185,40 +211,51 @@ impl StingerApp {
                 }
                 return;
             }
-            let (label, name) = if status.is_some() { ("⏹  Stop", "Stop") } else { ("▶  Preview", "Preview") };
-            // Near the narrowest width the buttons' padding gives way first.
-            if 34.0 + 2.0 * ui.spacing().item_spacing.x + box_width(ui, "▶  Preview") + box_width(ui, "Fade Out") > ui.available_width() {
-                ui.spacing_mut().button_padding.x = 4.0;
-            }
-            let back = theme::name(ui.add_enabled(status.is_some(), egui::Button::new("⏮").min_size(vec2(34.0, 30.0))), "To start");
-            if theme::hint_or(back, "Play it again from the start", "Only while it plays").clicked() {
+            // Icons: To start, the big Preview (Stop while it
+            // sounds) in the accent, Fade Out; each says what it does in its hover text.
+            let back = icons::sized(ui, Glyph::ToStart, "To start", status.is_some(), false, TRANSPORT, 16.0, None);
+            if theme::hint_or(back, "To start: play it again from the start", "Only while it plays").clicked() {
                 actions.push(inv!("tile.play", {"tile": id, "restart": true}).into());
             }
-            let fade_w = box_width(ui, "Fade Out");
-            let wide = ui.available_width() - fade_w - ui.spacing().item_spacing.x;
-            let button = egui::Button::new(RichText::new(label).strong().color(theme::ink_on(tokens.accent))).fill(tokens.accent).min_size(vec2(wide, 30.0));
-            let tip = if status.is_some() { "Stop this tile now" } else { "Play this tile, on the Preview output if one is set in Settings" };
-            if theme::hint_or(theme::name(ui.add_enabled(t.file.is_some(), button), name), tip, "This tile has no sound yet").clicked() {
+            let wide = ui.available_width() - TRANSPORT.x - ui.spacing().item_spacing.x;
+            let (glyph, name, tip) = match (status.is_some(), open) {
+                (true, _) => (Glyph::Stop, "Stop", "Stop: stop this tile now"),
+                (false, false) => (Glyph::Play, "Preview", "Preview: play this tile, on the Preview output if one is set in Settings"),
+                (false, true) => (Glyph::Play, "Preview", "Preview: play this tile, the same as the editor's Preview under the waveform"),
+            };
+            // While the editor is open its transport is the primary one: this key goes plain.
+            let fill = if open { tokens.key } else { tokens.accent };
+            let ink = theme::ink_on(fill);
+            let button = egui::Button::new("").fill(fill).min_size(vec2(wide, TRANSPORT.y));
+            let resp = ui.add_enabled(t.file.is_some(), button);
+            icons::paint(ui.painter(), resp.rect.center(), 20.0, glyph, if resp.enabled() { ink } else { theme::with_alpha(ink, 0.5) });
+            if theme::hint_or(theme::name(resp, name), tip, "This tile has no sound yet").clicked() {
                 actions.push(inv!("tile.preview", {"tile": id}).into());
             }
             let fade = fade_out_secs(t);
-            let resp = theme::name(ui.add_enabled(status.is_some(), egui::Button::new("Fade Out").min_size(vec2(fade_w, 30.0))), "Fade out");
-            if theme::hint_or(resp, format!("Fade it out over {fade:.1} s (its stop fade, or 2 s without one)"), "Only while it plays").clicked() {
+            let resp = icons::sized(ui, Glyph::FadeOut, "Fade out", status.is_some(), false, TRANSPORT, 17.0, None);
+            if theme::hint_or(resp, format!("Fade Out: over {fade:.1} s (its stop fade, or 2 s without one)"), "Only while it plays").clicked() {
                 actions.push(inv!("tile.stop", {"tile": id, "fade": fade}).into());
             }
         });
         let dur = self.ctl.store.audio(t).map(|a| a.duration());
-        // The position, Edit… in the middle, and the length.
+        // The position, Edit in the middle, and the length.
         ui.horizontal(|ui| {
-            let edit = if open { "Close Editor" } else { "Edit…" };
-            let side = ((ui.available_width() - box_width(ui, edit)) / 2.0 - ui.spacing().item_spacing.x).max(0.0);
+            // Edit in the accent; Close Editor while the editor is open.
+            let edit = if open { "Close Editor" } else { "Edit" };
+            let side = ((ui.available_width() - box_width(ui, edit).max(72.0)) / 2.0 - ui.spacing().item_spacing.x).max(0.0);
             let h = ui.spacing().interact_size.y;
             let at = status.map_or(0.0, |s| s.position);
             ui.allocate_ui_with_layout(vec2(side, h), egui::Layout::left_to_right(Align::Center), |ui| {
                 ui.set_min_width(side);
                 ui.label(RichText::new(format_clock(at, true)).color(tokens.text_dim));
             });
-            let button = ui.add_enabled(t.file.is_some(), egui::Button::new(edit));
+            let button = if open {
+                egui::Button::new(edit).min_size(vec2(72.0, 0.0))
+            } else {
+                egui::Button::new(RichText::new(edit).strong().color(theme::ink_on(tokens.accent))).fill(tokens.accent).min_size(vec2(72.0, 0.0))
+            };
+            let button = ui.add_enabled(t.file.is_some(), button);
             let tip = if open { editor::CLOSE_TIP } else { editor::OPEN_TIP };
             if theme::hint_or(theme::name(button, if open { "Close Editor" } else { "Edit waveform" }), tip, "This tile has no sound yet").clicked() {
                 actions.push(inv!("view.editor", {"tile": id, "open": !open}).into());
@@ -419,9 +456,9 @@ impl StingerApp {
     fn sound_tab(&self, ui: &mut Ui, t: &mut Tile, actions: &mut Vec<Action>) {
         let id = t.id;
         egui::Grid::new("sound-tab").num_columns(2).spacing([10.0, 8.0]).show(ui, |ui| {
-            // Room after each rail for its reset button (1×, 0); anything more wraps
+            // Room after each rail for its reset icon (speed, pitch); anything more wraps
             // under it rather than widening the column (D-211).
-            let reset = box_width(ui, "1×") + ui.spacing().item_spacing.x;
+            let reset = 32.0 + ui.spacing().item_spacing.x;
             ui.label("Gain");
             fit_sliders(ui, &SOUND_VALUES, reset);
             ui.horizontal(|ui| {
@@ -449,7 +486,7 @@ impl StingerApp {
                         .custom_parser(|s| s.trim().trim_end_matches(['×', 'x']).trim().parse().ok()),
                 );
                 theme::hint(theme::name(speed, "Speed"), "Faster or slower; the pitch follows, like tape");
-                if t.speed != 1.0 && theme::hint(theme::name(theme::small_button(ui, "1×"), "Normal speed"), "Back to normal speed").clicked() {
+                if t.speed != 1.0 && theme::hint(icons::button(ui, Glyph::Reset, "Normal speed", true, false), "Normal speed: back to 1×").clicked() {
                     t.speed = 1.0;
                 }
             });
@@ -464,7 +501,7 @@ impl StingerApp {
                         .custom_parser(|s| s.trim().trim_end_matches("st").trim().parse().ok()),
                 );
                 theme::hint(theme::name(pitch, "Pitch"), "Higher or lower in semitones, without changing the speed (rendered once, then instant)");
-                if t.pitch != 0.0 && theme::hint(theme::name(theme::small_button(ui, "0"), "Original pitch"), "Back to the original pitch").clicked() {
+                if t.pitch != 0.0 && theme::hint(icons::button(ui, Glyph::Reset, "Original pitch", true, false), "Original pitch: back to 0 semitones").clicked() {
                     t.pitch = 0.0;
                 }
                 if t.pitch != 0.0 && matches!(self.ctl.store.playable(t), Err(true)) {
@@ -489,7 +526,7 @@ impl StingerApp {
                 });
                 ui.end_row();
                 ui.label("");
-                if theme::hint(theme::small_button(ui, "Reset"), "Play the whole file again").clicked() {
+                if theme::hint(icons::button(ui, Glyph::Reset, "Reset Trim", true, false), "Reset Trim: play the whole file again").clicked() {
                     start = 0.0;
                     end = dur;
                 }
@@ -557,14 +594,14 @@ impl StingerApp {
                 t.hotkey.map_or_else(|| "None".into(), PadKey::label)
             };
             // 90 wide, or what's left beside Clear in a narrow inspector (D-211).
-            let wide = (ui.available_width() - box_width(ui, "Clear") - ui.spacing().item_spacing.x).clamp(40.0, 90.0);
+            let wide = (ui.available_width() - 32.0 - ui.spacing().item_spacing.x).clamp(40.0, 90.0);
             let btn = egui::Button::new(RichText::new(label).monospace()).min_size(vec2(wide, 0.0));
             let how = if t.hotkey_manual { ", set by hand" } else { ", from its slot" };
             let key_name = if self.capturing_hotkey { "Hotkey, press a key".to_owned() } else { format!("Hotkey, {}{how}", t.hotkey.map_or_else(|| "none".to_owned(), PadKey::spoken)) };
             if theme::hint(theme::name(ui.add(btn), &key_name), tips::HOTKEY_TIP).clicked() {
                 actions.push(Action::CaptureHotkey);
             }
-            if t.hotkey.is_some() && theme::hint(theme::small_button(ui, "Clear"), "Take the key off this tile").clicked() {
+            if t.hotkey.is_some() && theme::hint(icons::button(ui, Glyph::Close, "Clear hotkey", true, false), "Clear hotkey: take the key off this tile").clicked() {
                 actions.push(inv!("tile.set", {"tile": t.id, "hotkey": null}).into());
             }
         });
@@ -610,7 +647,7 @@ impl StingerApp {
                     actions.push(inv!("bind.learn", {"tile": id, "from": "key"}).into());
                 }
             }
-            if !binds.is_empty() && !learning && theme::hint(theme::small_button(ui, "Clear"), "Remove this tile's pads and keys").clicked() {
+            if !binds.is_empty() && !learning && theme::hint(icons::button(ui, Glyph::Close, "Clear pads and keys", true, false), "Clear: remove this tile's pads and keys").clicked() {
                 actions.push(inv!("bind.remove", {"tile": id}).into());
             }
         });
@@ -639,68 +676,38 @@ impl StingerApp {
         (matches!(self.ctl.store.media(t), Some(Media::Failed(_))) || self.ctl.store.import_of(t).is_some_and(|i| i.busy())).then_some(())
     }
 
-    /// The footer's buttons in rows that fit the column: one row when they fit, else they
-    /// wrap (D-211), Remove last and at the right. Record isn't there while this tile
-    /// records: its Stop Recording is in the hero.
-    fn footer_rows(&self, ui: &Ui, t: &Tile) -> Vec<Vec<FooterButton>> {
-        let recording_here = self.ctl.recording.as_ref().is_some_and(|r| r.tile == t.id);
-        let buttons = [FooterButton::Replace, FooterButton::Record, FooterButton::Remove].into_iter().filter(|b| *b != FooterButton::Record || !recording_here);
-        let (avail, gap) = (ui.available_width(), ui.spacing().item_spacing.x);
-        let mut rows: Vec<Vec<FooterButton>> = vec![];
-        let mut used = 0.0;
-        for b in buttons {
-            let w = box_width(ui, b.label());
-            match rows.last_mut() {
-                Some(row) if used + gap + w <= avail => {
-                    row.push(b);
-                    used += gap + w;
-                }
-                _ => {
-                    rows.push(vec![b]);
-                    used = w;
-                }
-            }
-        }
-        rows
-    }
-
-    /// The footer, pinned to the inspector's bottom: the sound file's name, Replace
-    /// Audio…, Record and Remove (also in the tile's menu).
+    /// The footer, pinned to the inspector's bottom: what the sound is, Replace Audio…,
+    /// Record and Remove (also in the tile's menu).
     fn tile_footer(&self, ui: &mut Ui, t: &Tile, locked: bool, actions: &mut Vec<Action>) {
         let id = t.id;
-        let rows = self.footer_rows(ui, t);
+        let recording_here = self.ctl.recording.as_ref().is_some_and(|r| r.tile == t.id);
         ui.with_layout(egui::Layout::bottom_up(Align::LEFT), |ui| {
             ui.add_space(8.0);
             ui.add_enabled_ui(!locked, |ui| {
-                // Bottom up: the last row first.
-                for row in rows.iter().rev() {
-                    ui.horizontal(|ui| {
-                        for b in row {
-                            match b {
-                                FooterButton::Replace => {
-                                    if theme::hint_or(ui.button(b.label()), "Choose another sound file for this tile, keeping its settings", tips::LOCKED_WHY).clicked() {
-                                        actions.push(inv!("tile.replaceAudio", {"tile": id}).into());
-                                    }
-                                }
-                                FooterButton::Record => {
-                                    let record = theme::name(ui.add_enabled(self.ctl.recording.is_none(), egui::Button::new(b.label())), "Record");
-                                    let why = if locked { tips::LOCKED_WHY } else { "Another tile is recording: stop it first" };
-                                    if theme::hint_or(record, format!("Record from {} into this tile, replacing its sound (Settings > Voice chooses the input)", self.ctl.input_name()), why).clicked() {
-                                        actions.push(inv!("record.start", {"tile": id}).into());
-                                    }
-                                }
-                                FooterButton::Remove => {
-                                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                                        let remove = ui.button(RichText::new(b.label()).color(Tokens::get(ui.ctx()).error));
-                                        if theme::hint_or(theme::name(remove, "Remove Tile"), "Remove this tile (Undo brings it back)", tips::LOCKED_WHY).clicked() {
-                                            actions.push(inv!("tile.remove", {"tile": id}).into());
-                                        }
-                                    });
-                                }
-                            }
+                // One row: Replace Audio… in words, Record and, at the
+                // right, Remove as icons. Record isn't there while this tile records: its
+                // Stop Recording is in the hero.
+                ui.horizontal(|ui| {
+                    if theme::hint_or(ui.button("Replace Audio…"), "Replace Audio: choose another sound file for this tile, keeping its settings", tips::LOCKED_WHY).clicked() {
+                        actions.push(inv!("tile.replaceAudio", {"tile": id}).into());
+                    }
+                    if !recording_here {
+                        // A gap, so a slip off Replace Audio… doesn't start a recording.
+                        ui.add_space(8.0);
+                        let record = record_button(ui, self.ctl.recording.is_none());
+                        let why = if locked { tips::LOCKED_WHY } else { "Another tile is recording: stop it first" };
+                        if theme::hint_or(record, format!("Record from {} into this tile, replacing its sound (Settings > Voice chooses the input)", self.ctl.input_name()), why).clicked() {
+                            actions.push(inv!("record.start", {"tile": id}).into());
+                        }
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        let tokens = Tokens::get(ui.ctx());
+                        let remove = icons::sized(ui, Glyph::Trash, "Remove Tile", true, false, FOOTER_KEY, 16.0, Some(tokens.error));
+                        if theme::hint_or(remove, "Remove Tile: take it off the board (Undo brings it back)", tips::LOCKED_WHY).clicked() {
+                            actions.push(inv!("tile.remove", {"tile": id}).into());
                         }
                     });
-                }
+                });
             });
             ui.add(egui::Label::new(RichText::new(self.sound_line(t)).small().color(Tokens::get(ui.ctx()).text_dim)).truncate());
             if let Some(Media::Failed(e)) = self.ctl.store.media(t) {
@@ -731,7 +738,7 @@ impl StingerApp {
                 self.identity_row(ui, &mut t, false, actions);
                 self.action_editor(ui, &t, actions);
                 let w = (ui.available_width() * 0.6).max(120.0);
-                if pad_options::option_button(ui, PadOption::Disabled, Some(t.disabled), w, true).clicked() {
+                if pad_options::option_button(ui, PadOption::Disabled, Some(t.disabled), w).clicked() {
                     t.disabled = !t.disabled;
                 }
                 ui.separator();
@@ -747,7 +754,9 @@ impl StingerApp {
                     ui.end_row();
                 });
                 ui.add_space(8.0);
-                if theme::hint_or(ui.button(RichText::new("Remove Tile").color(Tokens::get(ui.ctx()).error)), "Remove this tile (Undo brings it back)", tips::LOCKED_WHY).clicked() {
+                let error = Tokens::get(ui.ctx()).error;
+                let remove = icons::sized(ui, Glyph::Trash, "Remove Tile", true, false, FOOTER_KEY, 16.0, Some(error));
+                if theme::hint_or(remove, "Remove Tile: take it off the board (Undo brings it back)", tips::LOCKED_WHY).clicked() {
                     actions.push(inv!("tile.remove", {"tile": id}).into());
                 }
             });
@@ -902,8 +911,15 @@ impl StingerApp {
                 ui.label("Layout");
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
-                    for (layout, label, name, tip) in [(Layout::Grid, "Grid", "Grid", tips::GRID), (Layout::List, "List", "Cue list", tips::LIST)] {
-                        let key = theme::role(theme::key(ui, label, vec2(54.0, 24.0), set.layout == layout), AxRole::Button, name, Some(set.layout == layout));
+                    let square = theme::is_panel(ui.ctx());
+                    for (layout, name, tip) in [(Layout::Grid, "Grid", tips::GRID), (Layout::List, "Cue list", tips::LIST)] {
+                        let key = icons::toggle_key(ui, vec2(40.0, 26.0), Some(set.layout == layout), name, 13.0, |p, c, size, ink| {
+                            if layout == Layout::Grid {
+                                pad_options::paint_grid_icon(p, c, size, square, ink);
+                            } else {
+                                pad_options::paint_list_icon(p, c, size, square, ink);
+                            }
+                        });
                         if theme::hint_keys(key, tip.0, tip.1).clicked() && set.layout != layout {
                             actions.push(inv!("set.layout", {"layout": layout, "set": sid}).into());
                         }
@@ -954,26 +970,8 @@ impl StingerApp {
     }
 }
 
-/// A button in the tile inspector's footer.
-#[derive(Clone, Copy, PartialEq)]
-enum FooterButton {
-    Replace,
-    Record,
-    Remove,
-}
-
-impl FooterButton {
-    fn label(self) -> &'static str {
-        match self {
-            FooterButton::Replace => "Replace Audio…",
-            FooterButton::Record => "⏺ Record",
-            FooterButton::Remove => "Remove",
-        }
-    }
-}
-
-/// The volume, one slider across the column (`mixed` for a selection that differs), with
-/// the Mute speaker beside it (`muted`, `None` when a selection is mixed; D-251). Returns
+/// The volume, one slider across the column (`mixed` for a selection that differs), after
+/// the Mute speaker (`muted`, `None` when a selection is mixed; D-251). Returns
 /// the slider and whether Mute was clicked.
 /// A tile's subtitles, read only (D-260): each line with the time it starts in the file;
 /// lines the trim leaves out are dimmed, not hidden, since a wider trim plays them. The
@@ -1013,7 +1011,7 @@ fn subtitles_list(ui: &mut Ui, t: &Tile, ctl: &crate::controller::Controller, lo
 
 fn volume_slider(ui: &mut Ui, volume: &mut f32, mixed: bool, muted: Option<bool>) -> (egui::Response, bool) {
     ui.horizontal(|ui| {
-        ui.label("Volume");
+        // Mute's speaker stands for the row's label (the slider's hover text says Volume).
         let mute = pad_options::mute_toggle(ui, muted).clicked();
         fit_sliders(ui, &["−∞ dB", "−40.0 dB"], 0.0);
         let slider = egui::Slider::new(volume, 0.0..=1.0).custom_formatter(move |v, _| {
@@ -1025,7 +1023,7 @@ fn volume_slider(ui: &mut Ui, volume: &mut f32, mixed: bool, muted: Option<bool>
                 format!("{:.1} dB", 20.0 * v.log10())
             }
         });
-        let tip = if mixed { "Each tile's level (— where they differ; a change sets them all)" } else { "The tile's level: drag, or type a value" };
+        let tip = if mixed { "Volume: each tile's level (— where they differ; a change sets them all)" } else { "Volume: the tile's level; drag, or type a value" };
         (theme::hint(theme::name(ui.add(slider), "Volume"), tip), mute)
     })
     .inner
@@ -1061,7 +1059,7 @@ fn duck_to_row(ui: &mut Ui, own: Result<Option<f32>, ()>, library: f32) -> Optio
     ui.label("");
     if own == Ok(None) {
         theme::hint(ui.weak("Follows Settings"), format!("The default: the duck amount in Settings ({library:.1} dB); drag the rail to give this bed its own"));
-    } else if theme::hint(theme::name(theme::small_button(ui, "Default"), "Default duck level"), format!("Back to the duck amount in Settings ({library:.1} dB)")).clicked() {
+    } else if theme::hint(icons::button(ui, Glyph::Reset, "Default duck level", true, false), format!("Default duck level: back to the duck amount in Settings ({library:.1} dB)")).clicked() {
         change = Some(None);
     }
     ui.end_row();

@@ -776,7 +776,7 @@ impl Store {
 
     /// Delete a media file (audio or picture) once no tile references it, unless an undo
     /// step holds it; then it stays, decoded, until nothing does.
-    fn release_media(&mut self, file: &str) {
+    pub(crate) fn release_media(&mut self, file: &str) {
         if self.library.file_in_use(file) {
             return;
         }
@@ -812,8 +812,15 @@ impl Store {
 
     /// Put back the sets from an undo step (the library's other settings stay as they
     /// are), releasing media the restored sets don't use and loading what they do.
-    pub fn restore_sets(&mut self, sets: Vec<SoundSet>, selected: Option<Uuid>) {
+    pub fn restore_sets(&mut self, mut sets: Vec<SoundSet>, selected: Option<Uuid>) {
         let before: HashSet<String> = self.library.media_files().collect();
+        // A set's QuipClipper link says where its server copy stands now, which undo
+        // can't take back (D-317): each set keeps the link it has.
+        for s in &mut sets {
+            if let Some(now) = self.library.sets.iter().find(|n| n.id == s.id) {
+                s.hosted = now.hosted.clone();
+            }
+        }
         self.library.sets = sets;
         self.library.selected_set = selected;
         self.library.normalize();

@@ -456,6 +456,10 @@ with leadstinger.connect(data_dir=data) as ls:
         b.set.create("Show")
         b.tile.set("Rimshot", title="Rim")
     out["undo"] = b.result["undo"]
+    with ls.batch() as b:
+        encore = b.set.create("Encore")
+        b.set.rename("Encore!", set=encore)
+        out["ref"] = encore
     try:
         ls.tile.get("nope")
     except leadstinger.Error as e:
@@ -485,11 +489,13 @@ print(json.dumps(out))
     assert_eq!(r["offline"], Value::Null, "{r}");
     assert_eq!(r["tiles"], json!(["Rimshot"]), "{r}");
     assert_eq!(r["undo"], "Script", "{r}");
+    assert_eq!(r["ref"], json!({"$step": 1}), "{r}");
     assert_eq!(r["error"], "not_found", "{r}");
     assert_eq!(r["batch_error"], json!(["not_found", true]), "{r}");
     assert_eq!(r["safe"], "refused", "{r}");
     let names: Vec<String> = lender.with(|c| c.store.library.sets.iter().map(|s| s.name.clone()).collect());
     assert!(names.contains(&"Show".to_owned()) && !names.contains(&"Half".to_owned()), "{names:?}");
+    assert!(names.contains(&"Encore!".to_owned()) && !names.contains(&"Encore".to_owned()), "{names:?}");
     assert!(lender.with(|c| c.store.library.sets.iter().flat_map(|s| &s.tiles).any(|t| t.title == "Rim")));
     std::fs::remove_dir_all(root).ok();
 }

@@ -65,13 +65,14 @@ pub(super) fn master(volume: f32) -> String {
 }
 
 /// A set in the sidebar.
-pub(super) fn set_row(name: &str, tiles: usize, playing: bool, locked: bool, windowed: bool) -> String {
+pub(super) fn set_row(name: &str, tiles: usize, playing: bool, locked: bool, windowed: bool, linked: Option<&str>) -> String {
     let live = if playing { ", playing" } else { "" };
     let lock = if locked { ", locked" } else { "" };
     let window = if windowed { ", open in a window of its own" } else { "" };
+    let link = linked.map(|l| format!("\n{l}")).unwrap_or_default();
     format!(
         "{name}: {tiles} tile{}{live}{lock}{window}. Click to show it and its settings in the inspector, double-click to rename, \
-         right-click for more — ⌘/Ctrl+[ and ⌘/Ctrl+] move between sets",
+         right-click for more — ⌘/Ctrl+[ and ⌘/Ctrl+] move between sets{link}",
         if tiles == 1 { "" } else { "s" }
     )
 }
@@ -179,7 +180,8 @@ fn spoken_secs(s: f64) -> String {
 }
 
 /// A set in the sidebar, for a screen reader: "Game Night, set 1 of 2, 14 tiles, playing".
-pub(super) fn set_label(name: &str, index: usize, sets: usize, tiles: usize, playing: bool, locked: bool, windowed: bool) -> String {
+#[allow(clippy::too_many_arguments)]
+pub(super) fn set_label(name: &str, index: usize, sets: usize, tiles: usize, playing: bool, locked: bool, windowed: bool, linked: bool) -> String {
     let mut out = format!("{name}, set {} of {sets}, {tiles} tile{}", index + 1, if tiles == 1 { "" } else { "s" });
     if playing {
         out.push_str(", playing");
@@ -189,6 +191,9 @@ pub(super) fn set_label(name: &str, index: usize, sets: usize, tiles: usize, pla
     }
     if windowed {
         out.push_str(", in its own window");
+    }
+    if linked {
+        out.push_str(", linked to QuipClipper");
     }
     out
 }

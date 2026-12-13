@@ -68,7 +68,7 @@ impl StingerApp {
 
     /// Whether a dialog that keeps the board's keys is up.
     pub(super) fn asking(&self) -> bool {
-        !self.confirm_sets.is_empty() || self.quip_prompt.is_some()
+        !self.confirm_sets.is_empty() || self.quip_prompt.is_some() || !self.hosted.prompts.is_empty()
     }
 
     pub(super) fn quip_prompt_window(&mut self, ctx: &egui::Context) {

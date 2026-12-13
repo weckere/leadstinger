@@ -4,7 +4,7 @@ Ready-made layouts for LeadStinger's OSC interface, written for this project:
 
 | Folder | For | What you get |
 |---|---|---|
-| [`companion/`](companion/) | Bitfocus Companion (Stream Deck and other button surfaces) | a page of tile keys with titles, colours and countdowns, plus GO, Stop All and a big countdown |
+| [`companion/`](companion/) | Bitfocus Companion (Stream Deck and other button surfaces) | a page of tile keys with titles, colours and countdowns, plus GO, Stop All and a big countdown; a page of set keys that jump between sets |
 | [`touchosc/`](touchosc/) | TouchOSC (phones and tablets) | 16 tile buttons with titles and playing state, GO, Stop All, master fader, talk-over |
 | [`open-stage-control/`](open-stage-control/) | Open Stage Control (any browser) | the same, with tile colours and countdowns |
 
@@ -42,6 +42,8 @@ it on a network you trust.
 | Talk-over | `/ls/duck` 1 while held | `/ls/duck` |
 | Countdown | | `/ls/now/title` and `/ls/now/time` |
 | Resync | `/ls/resync` | |
+| Set key S (Companion) | `/ls/set` S | `/ls/set/S/name`; lit while `/ls/set/position` is S |
+| Previous / next set (Companion) | `/ls/set/prev`, `/ls/set/next` | `/ls/set` |
 
 A surface that connects after LeadStinger fills in within five seconds, or at once when
 it sends `/ls/resync`.

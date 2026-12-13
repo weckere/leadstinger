@@ -196,6 +196,11 @@ impl QuipBrowser {
         self.failed.as_ref().is_some_and(|(s, f)| s == server && f == q)
     }
 
+    /// The server the window shows.
+    pub(super) fn server(&self) -> Option<String> {
+        self.server.clone()
+    }
+
     /// Whether the keyboard focus is in this window: its keys aren't tile keys then.
     pub(super) fn has_focus(ctx: &egui::Context) -> bool {
         ctx.memory(|m| m.focused()).and_then(|id| ctx.read_response(id)).is_some_and(|r| r.layer_id.id == egui::Id::unique(WINDOW_ID))
@@ -229,6 +234,9 @@ impl StingerApp {
             if let Some(new) = goto.new {
                 b.new_view = Some(new);
                 b.selected = None;
+            }
+            if let Some(sets) = goto.sets {
+                self.hosted.sets_tab = sets;
             }
         }
         b.fetch(&data_dir, ctx);
@@ -273,6 +281,9 @@ impl StingerApp {
         };
 
         // The server, its new clips, and Refresh.
+        let sets_tab = self.hosted.sets_tab;
+        let mut refresh_sets = false;
+        let mut switched = None;
         ui.horizontal(|ui| {
             if b.servers.len() > 1 {
                 let watch = &self.ctl.quip_watch;
@@ -284,6 +295,7 @@ impl StingerApp {
                             n => format!("{s} ({n} new)"),
                         };
                         if ui.selectable_label(s == server, label).clicked() && s != server {
+                            switched = Some(s.clone());
                             b.server = Some(s);
                             b.go(String::new());
                         }
@@ -294,11 +306,15 @@ impl StingerApp {
                 ui.add(egui::Label::new(RichText::new(&server).monospace().small().color(t.text_dim)).truncate());
             }
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                let refresh = ui.add_enabled(b.loading.is_none(), egui::Button::new("Refresh"));
+                let refresh = ui.add_enabled(sets_tab || b.loading.is_none(), egui::Button::new("Refresh"));
                 if theme::hint_or(refresh, "Ask the server again", "Already asking the server").clicked() {
-                    b.failed = None;
-                    b.shown = None;
-                    self.ctl.quip_watch.ask_now();
+                    if sets_tab {
+                        refresh_sets = true;
+                    } else {
+                        b.failed = None;
+                        b.shown = None;
+                        self.ctl.quip_watch.ask_now();
+                    }
                 }
                 let n = self.ctl.quip_watch.count_for(&server);
                 if n > 0 {
@@ -310,6 +326,25 @@ impl StingerApp {
                 }
             });
         });
+
+        // Clips or the hosted sets (D-325).
+        ui.horizontal(|ui| {
+            for (sets, label, tip) in [(false, "Clips", "The server's clips library, to preview and add from"), (true, "Sets", "The sets kept on the server: open them here, and pull and push them from their menu")] {
+                let chip = theme::role(ui.selectable_label(sets_tab == sets, label), AxRole::RadioButton, label, Some(sets_tab == sets));
+                if theme::hint(chip, tip).clicked() && sets_tab != sets {
+                    self.hosted.sets_tab = sets;
+                }
+            }
+        });
+        let server = switched.unwrap_or(server);
+        if refresh_sets || (quip_sets::needs_read(&self.hosted, &server) && self.hosted.sets_tab) {
+            self.read_sets(&server, ui.ctx(), false);
+        }
+        if self.hosted.sets_tab {
+            ui.separator();
+            self.quip_sets_tab(ui, &server, actions);
+            return;
+        }
 
         if let Some(new) = b.new_view.clone() {
             ui.horizontal(|ui| {

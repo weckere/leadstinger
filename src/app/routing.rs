@@ -57,7 +57,7 @@ pub(super) fn sends(ui: &mut Ui, t: &mut Tile, outputs: &[String]) {
         ui.label("");
         ui.horizontal(|ui| {
             level(ui, &mut s.gain_db, SEND_LEVEL);
-            if theme::hint(theme::name(theme::small_button(ui, "🗙"), &format!("Remove {}", s.output)), format!("Stop sending to {}", s.output)).clicked() {
+            if theme::hint(super::icons::button(ui, super::icons::Glyph::Close, &format!("Remove {}", s.output), true, false), format!("Remove {0}: stop sending to {0}", s.output)).clicked() {
                 remove = Some(i);
             }
         });

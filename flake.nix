@@ -8,7 +8,8 @@
       systems = [ "aarch64-darwin" "x86_64-linux" "aarch64-linux" ];
       forAll = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
 
-      # Libraries winit/glow/cpal/rfd dlopen or link on Linux.
+      # Libraries winit/glow/cpal/rfd dlopen or link on Linux. cpal's PipeWire host links
+      # libpipewire-0.3 (D-347), in every build but the AppImage's (see `appimage`).
       linuxLibs = pkgs: with pkgs; [
         alsa-lib
         libxkbcommon
@@ -93,14 +94,18 @@
               exec ${pkg}/bin/leadstinger "$@"
             '';
           # `pname` is also the launcher entry, icon and app id.
-          mkPackage = { pname }: pkgs.rustPlatform.buildRustPackage {
+          # `pipewire = false` builds ALSA only (cargo's --no-default-features).
+          mkPackage = { pname, pipewire ? true }:
+            let libs = linuxLibs pkgs ++ lib.optional pipewire pkgs.pipewire; in
+            pkgs.rustPlatform.buildRustPackage {
             inherit pname;
+            buildNoDefaultFeatures = !pipewire;
             version = (lib.importTOML ./Cargo.toml).package.version;
             src = lib.cleanSource self;
             cargoLock.lockFile = ./Cargo.lock;
             # bindgenHook: libclang for signalsmith-stretch's bindings (pitch shift).
             nativeBuildInputs = [ pkgs.pkg-config pkgs.rustPlatform.bindgenHook ] ++ lib.optional linux pkgs.makeWrapper;
-            buildInputs = lib.optionals linux (linuxLibs pkgs);
+            buildInputs = lib.optionals linux libs;
             # A launcher entry and icon for rofi, wofi, walker, GNOME and KDE. The
             # window's app id (Wayland) and WM class (X11) are both the brand's slug, so
             # the entry matches the running window. The MIME type lets a double-click open .lsset
@@ -118,7 +123,7 @@
             # files copied in a file manager (paste to import).
             postFixup = lib.optionalString linux ''
               wrapProgram $out/bin/leadstinger \
-                --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath (linuxLibs pkgs)} \
+                --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath libs} \
                 --suffix PATH : ${lib.makeBinPath [ pkgs.wl-clipboard pkgs.xclip ]}
             '';
             meta.mainProgram = "leadstinger";
@@ -152,7 +157,10 @@
           # from the bundle. Only the pieces needed are copied, which keeps the AppImage
           # free of Mesa's Vulkan drivers, LLVM's static libraries, Python and ffmpeg
           # (the AppImages are built from the packages before ffmpeg is wrapped in).
-          appimage = appimageLauncher { name = "leadstinger"; pkg = leadstinger; };
+          # It is built without native PipeWire (D-347): libpipewire's closure (ffmpeg,
+          # libcamera, GStreamer, BlueZ: about 140 MB) would undo the AppImage's diet, and
+          # the pulse plugin reaches PipeWire anyway (pipewire-pulse).
+          appimage = appimageLauncher { name = "leadstinger"; pkg = mkPackage { pname = "leadstinger"; pipewire = false; }; };
         });
 
       # Headless show box: `services.leadstinger = { enable = true; user = "…"; };`
@@ -197,9 +205,9 @@
           default = pkgs.mkShell ({
             # ffmpeg-headless: the import tests convert AC-3 and video files with it.
             packages = with pkgs; [ cargo rustc clippy rustfmt rust-analyzer pkg-config rustPlatform.bindgenHook ffmpeg-headless ]
-              ++ pkgs.lib.optionals linux (linuxLibs pkgs ++ [ pkgs.xvfb-run pkgs.mesa ]);
+              ++ pkgs.lib.optionals linux (linuxLibs pkgs ++ [ pkgs.pipewire pkgs.xvfb-run pkgs.mesa ]);
           } // pkgs.lib.optionalAttrs linux {
-            LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath (linuxLibs pkgs);
+            LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath (linuxLibs pkgs ++ [ pkgs.pipewire ]);
           });
         });
     };

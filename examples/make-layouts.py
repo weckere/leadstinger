@@ -3,7 +3,8 @@
 
     python3 examples/make-layouts.py
 
-It writes companion/leadstinger.companionconfig, touchosc/leadstinger.tosc and
+It writes companion/leadstinger.companionconfig (tile keys),
+companion/leadstinger-sets.companionconfig (set keys), touchosc/leadstinger.tosc and
 open-stage-control/leadstinger.json. Every layout uses only the shipped /ls/ addresses
 (docs/CLI.md, "OSC"); a test in src/osc.rs checks that. The output is the same on every
 run, so a change to this script shows up as a reviewable diff.
@@ -27,6 +28,7 @@ COLORS = {
 }
 WHITE, BLACK, DARK = 0xFFFFFF, 0x000000, 0x262626
 GO_GREEN, STOP_RED, TALK_ORANGE, PAUSED = 0x2E9E4F, 0xC0392B, 0xE6983E, 0x7F6A1F
+SET_BLUE = 0x2F5FA8
 
 
 def write(path, data):
@@ -48,16 +50,18 @@ def opt(v):
 
 
 class Ids:
-    def __init__(self):
+    def __init__(self, page=""):
         self.n = 0
+        self.page = page
 
     def __call__(self, kind):
         self.n += 1
-        return f"ls-{kind}-{self.n}"
+        return f"ls-{self.page}{kind}-{self.n}"
 
 
-def companion():
-    new_id = Ids()
+def companion(sets=False):
+    """The tile page, or with `sets` the page of keys that jump between sets."""
+    new_id = Ids("s" if sets else "")
 
     def action(definition, **options):
         return {"type": "action", "id": new_id("a"), "definitionId": definition, "connectionId": CONN,
@@ -105,11 +109,33 @@ def companion():
             size=14,
         )
 
+    def set_key(n):
+        # Its set's name; lit while that set is up. A press jumps to it (the number is
+        # the set's position in the setlist).
+        return key(
+            "$(local:name)", DARK,
+            down=[action("send_int", path="/ls/set", int=n)],
+            local=[value("name", f"/ls/set/{n}/name")],
+            feedbacks=[feedback("osc_feedback_float", {"bgcolor": SET_BLUE, "color": WHITE},
+                                path="/ls/set/position", arguments=n, comparison="equal")],
+            size=14,
+        )
+
     controls = {}
     for n in range(1, 25):
         row, col = divmod(n - 1, 8)
-        controls.setdefault(str(row), {})[str(col)] = tile(n)
+        controls.setdefault(str(row), {})[str(col)] = set_key(n) if sets else tile(n)
     controls["3"] = {
+        "0": key("◀\\nSET", DARK, down=[action("send_blank", path="/ls/set/prev")], size=18),
+        "1": key("SET\\n▶", DARK, down=[action("send_blank", path="/ls/set/next")], size=18),
+        "2": key("$(local:set)", SET_BLUE, local=[value("set", "/ls/set")], size=14),
+        "3": key("GO\\n$(local:next)", GO_GREEN, down=[action("send_blank", path="/ls/go")],
+                 local=[value("next", "/ls/cue/next/title")], size=14),
+        "4": key("STOP\\nALL", STOP_RED, down=[action("send_blank", path="/ls/stopall")], size=18),
+        "5": key("$(local:title)", DARK, local=[value("title", "/ls/now/title")], size=14),
+        "6": key("$(local:time)", DARK, local=[value("time", "/ls/now/time")], size=30),
+        "7": key("SYNC", DARK, down=[action("send_blank", path="/ls/resync")], size=14),
+    } if sets else {
         "0": key("GO\\n$(local:next)", GO_GREEN, down=[action("send_blank", path="/ls/go")],
                  local=[value("next", "/ls/cue/next/title")], size=14),
         "1": key("STOP\\nALL", STOP_RED, down=[action("send_blank", path="/ls/stopall")], size=18),
@@ -142,7 +168,7 @@ def companion():
             }
         },
         "page": {
-            "name": "LeadStinger",
+            "name": "LeadStinger Sets" if sets else "LeadStinger",
             "gridSize": {"minColumn": 0, "maxColumn": 7, "minRow": 0, "maxRow": 3},
             "controls": controls,
         },
@@ -351,5 +377,6 @@ def open_stage_control():
 
 if __name__ == "__main__":
     write(HERE / "companion" / "leadstinger.companionconfig", companion())
+    write(HERE / "companion" / "leadstinger-sets.companionconfig", companion(sets=True))
     write(HERE / "touchosc" / "leadstinger.tosc", touchosc())
     write(HERE / "open-stage-control" / "leadstinger.json", open_stage_control())

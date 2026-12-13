@@ -1097,6 +1097,142 @@ fn the_inspector_options_are_toggle_buttons() {
     }
 }
 
+/// The inspector's and the editor's icon buttons (2026-12-12): each is a button with the
+/// name its words had, hover text that starts with (or says) what it does, and at least
+/// the size it was drawn for; the option toggles read on, off and mixed; in both themes.
+#[test]
+fn the_inspector_s_icon_buttons_are_named_and_hinted() {
+    const ICON: [f32; 2] = [32.0, 24.0];
+    const TRANSPORT: [f32; 2] = [36.0, 30.0];
+    const FOOTER: [f32; 2] = [34.0, 28.0];
+    const TOGGLE: [f32; 2] = [24.0, 32.0];
+    for theme in [ThemeKind::Console, ThemeKind::Panel] {
+        let mut b = Board::new(theme);
+        let air_horn = b.harness.state().lender.with(|c| c.current_set().tiles.iter().find(|t| t.title == "Air Horn").map(|t| t.id)).unwrap();
+        b.run("tile.set", json!({"tile": "Air Horn", "loop": true, "speed": 1.5, "pitch": 2.0, "duck": "ducked", "duckLevel": -10.0}));
+        b.run("tile.markerAdd", json!({"tile": "Air Horn", "at": 0.1, "name": "Hit"}));
+        b.run("bind.add", json!({"source": "midi:note:36", "tile": air_horn.to_string()}));
+        b.run("view.select", json!({"tile": "Air Horn"}));
+        // (name, words its hover text starts with, smallest size)
+        let check = |b: &Board, controls: &[(&str, &str, [f32; 2])]| {
+            // Every button of that name (the editor's and the inspector's alike).
+            for &(name, words, [w, h]) in controls {
+                let nodes: Vec<_> = b.harness.get_all_by_label(name).filter(|n| n.accesskit_node().role() == Role::Button).collect();
+                assert!(!nodes.is_empty(), "{theme:?}: no {name:?} button");
+                for n in nodes {
+                    let tip = n.accesskit_node().description().unwrap_or_else(|| panic!("{theme:?}: {name:?} has no hover text")).to_owned();
+                    assert!(tip.starts_with(words), "{theme:?}: {name:?}'s hover text should start with {words:?}: {tip:?}");
+                    let r = n.rect();
+                    assert!(r.width() >= w - 0.5 && r.height() >= h - 0.5, "{theme:?}: {name:?} is {}×{}, smaller than {w}×{h}", r.width(), r.height());
+                }
+            }
+        };
+        let toggled = |b: &Board, name: &str| b.harness.get_all_by_label(name).find(|n| n.accesskit_node().role() == Role::Button).and_then(|n| n.accesskit_node().toggled());
+        b.run("view.inspector", json!({"tab": "sound"}));
+        check(&b, &[
+            ("Hide inspector", "Hide the inspector", ICON),
+            ("Add Picture…", "Add Picture:", ICON),
+            ("To start", "To start:", TRANSPORT),
+            ("Preview", "Preview:", [120.0, 30.0]),
+            ("Fade out", "Fade Out:", TRANSPORT),
+            ("Edit waveform", "Open this tile in the full-window waveform editor", [72.0, 20.0]),
+            ("Record", "Record from", FOOTER),
+            ("Remove Tile", "Remove Tile:", FOOTER),
+            ("Normal speed", "Normal speed:", ICON),
+            ("Original pitch", "Original pitch:", ICON),
+            ("Reset Trim", "Reset Trim:", ICON),
+        ]);
+        check(&b, &[("Loop", "Loop (on):", TOGGLE), ("Solo", "Solo:", TOGGLE), ("Pausable", "Pausable:", TOGGLE), ("One-shot", "One-shot:", TOGGLE), ("Hold", "Hold (on):", TOGGLE), ("Disabled", "Disabled:", TOGGLE), ("Mute", "Mute:", [24.0, 24.0])]);
+        assert_eq!((toggled(&b, "Loop"), toggled(&b, "Solo")), (Some(Toggled::True), Some(Toggled::False)), "{theme:?}");
+        let volume: Vec<String> = b.harness.root().children_recursive().filter(|n| n.accesskit_node().role() == Role::Slider).filter_map(|n| n.accesskit_node().description().map(|d| d.to_string())).collect();
+        assert!(volume.iter().any(|d| d.starts_with("Volume: the tile's level")), "{theme:?}: nothing on screen says Volume, so its hover text must: {volume:?}");
+        b.run("view.inspector", json!({"tab": "play"}));
+        check(&b, &[("Default duck level", "Default duck level:", ICON)]);
+        b.run("view.inspector", json!({"tab": "control"}));
+        check(&b, &[("Clear hotkey", "Clear hotkey:", ICON), ("Clear pads and keys", "Clear:", ICON)]);
+        b.run("view.inspector", json!({"tab": "cue"}));
+        check(&b, &[("Jump", "Jump: play from Hit", ICON), ("Remove Hit", "Remove the marker Hit", ICON)]);
+        // A selection where only Air Horn loops: Loop reads mixed.
+        b.run("view.select", json!({"tile": "Rimshot", "add": true}));
+        assert_eq!(toggled(&b, "Loop"), Some(Toggled::Mixed), "{theme:?}");
+        check(&b, &[("Loop", "Loop:", TOGGLE)]);
+        // The editor: Preview and the zoom.
+        b.run("view.editor", json!({"tile": "Air Horn"}));
+        check(&b, &[
+            ("Zoom to fit", "Zoom to Fit:", ICON),
+            ("Zoom to trim", "Zoom to Trim:", ICON),
+            ("Zoom to selection", "Zoom to Selection:", ICON),
+            ("Zoom in", "Zoom in on the cursor", ICON),
+            ("Zoom out", "Zoom out (or ", ICON),
+        ]);
+        assert!(b.harness.get_all_by_label("Preview").filter(|n| n.accesskit_node().role() == Role::Button).count() >= 2, "{theme:?}: the editor's Preview as well as the inspector's");
+        // The editor's toolbar, transport and close cross (2026-12-12).
+        check(&b, &[
+            ("Close Editor", "Close the waveform editor", ICON),
+            ("Add marker at cursor", "Add Marker at Cursor:", ICON),
+            ("Start here", "Start Here:", ICON),
+            ("End here", "End Here:", ICON),
+            ("Trim to Selection", "Trim to Selection:", ICON),
+            ("Vamp Selection", "Vamp Selection:", ICON),
+            ("Play Selection", "Play Selection:", ICON),
+            ("Clear Selection", "Clear Selection:", ICON),
+            ("Snap", "Snap:", ICON),
+            // Both To starts (the inspector's and the transport's) and both Previews.
+            ("To start", "To start:", TRANSPORT),
+            ("Preview", "Preview: play this tile", [90.0, 30.0]),
+        ]);
+        let buttons = |b: &Board, name: &str| b.harness.get_all_by_label(name).filter(|n| n.accesskit_node().role() == Role::Button).map(|n| (n.rect(), n.accesskit_node().description().unwrap_or_default().to_owned())).collect::<Vec<_>>();
+        // The editor's Close is the cross, with the shortcut; the inspector keeps its words.
+        assert!(buttons(&b, "Close Editor").iter().any(|(r, tip)| r.width() < 40.0 && tip.contains("Shift+E")), "{theme:?}: {:?}", buttons(&b, "Close Editor"));
+        // Reset Trim is one control in both places: same hover text, same size.
+        b.run("view.inspector", json!({"tab": "sound"}));
+        let resets = buttons(&b, "Reset Trim");
+        assert_eq!(resets.len(), 2, "{theme:?}: the editor's and the inspector's");
+        assert_eq!(resets[0].1, resets[1].1, "{theme:?}");
+        assert!((resets[0].0.size() - resets[1].0.size()).length() < 0.5, "{theme:?}: {resets:?}");
+        assert_eq!(toggled(&b, "Snap"), Some(Toggled::True), "{theme:?}: Snap is a toggle, on by default");
+        // A click turns it off, and it stays off when the editor gets new audio (the
+        // tile's sound replaced).
+        b.harness.get_all_by_label("Snap").find(|n| n.accesskit_node().role() == Role::Button).unwrap().click();
+        b.harness.run_steps(2);
+        assert_eq!(toggled(&b, "Snap"), Some(Toggled::False), "{theme:?}: Snap off");
+        let audio = |b: &Board| b.harness.state().editor_view.as_ref().map(|v| Arc::as_ptr(&v.audio) as usize);
+        let before = audio(&b);
+        let other = b.dir.0.join("surround.wav");
+        b.run("tile.replaceAudio", json!({"tile": "Air Horn", "path": other}));
+        b.until("the editor to take the new audio", |b| audio(b).is_some() && audio(b) != before);
+        assert_eq!(toggled(&b, "Snap"), Some(Toggled::False), "{theme:?}: still off after the audio changed");
+        // The transport sits under the waveform, the editor's Preview the widest.
+        let wave = b.harness.get_by_label("Waveform view").rect();
+        let previews = buttons(&b, "Preview");
+        let editor_preview = previews.iter().find(|(r, _)| r.top() > wave.bottom()).unwrap_or_else(|| panic!("{theme:?}: no Preview under the waveform"));
+        assert!(editor_preview.0.width() >= 90.0, "{theme:?}");
+        assert!(previews.iter().any(|(_, tip)| tip.contains("the same as the editor's Preview")), "{theme:?}: the inspector's says what it plays");
+        assert!(buttons(&b, "To start").iter().any(|(r, _)| r.top() > wave.bottom()), "{theme:?}: To start beside it");
+        b.run("view.editor", json!({"open": false}));
+        // An action tile: its target's remove and its Remove Tile.
+        let (action, target) = b.harness.state().lender.with(|c| {
+            let t = c.current_set().tiles.iter().find(|t| t.action.is_some()).unwrap();
+            let target = t.action.as_ref().unwrap().targets.first().and_then(|r| r.tile).and_then(|id| c.store.library.tile(id)).map(|t| t.title.clone()).unwrap();
+            (t.title.clone(), target)
+        });
+        b.run("view.select", json!({"tile": action}));
+        let remove_target = format!("Remove {target}");
+        check(&b, &[(remove_target.as_str(), "Take ", ICON), ("Remove Tile", "Remove Tile:", FOOTER)]);
+        // The set's settings: Grid and Cue list as icon toggles.
+        b.run("view.select", json!({}));
+        // The bottom bar has a Grid and a Cue list key too: these are the inspector's.
+        for (name, words, on) in [("Grid", "Grid:", Toggled::True), ("Cue list", "List:", Toggled::False)] {
+            let keys: Vec<_> = b.harness.get_all_by_label(name).filter(|n| n.accesskit_node().role() == Role::Button).map(|n| (n.rect(), n.accesskit_node().toggled(), n.accesskit_node().description().map(|d| d.to_string()))).collect();
+            // The bottom bar's sits at the window's foot; the settings' is higher up.
+            let inspector = keys.iter().min_by(|a, b| a.0.top().total_cmp(&b.0.top())).filter(|_| keys.len() >= 2).unwrap_or_else(|| panic!("{theme:?}: no {name:?} in the set's settings: {keys:?}"));
+            assert!(inspector.0.width() >= 39.5 && inspector.0.height() >= 25.5, "{theme:?}: {name:?} is {:?}", inspector.0);
+            assert_eq!(inspector.1, Some(on), "{theme:?}: {name:?}");
+            assert!(inspector.2.as_deref().is_some_and(|d| d.starts_with(words)), "{theme:?}: {name:?}: {:?}", inspector.2);
+        }
+    }
+}
+
 /// Mute (D-251): the speaker beside Volume is a toggle that keeps the level, a mixed
 /// selection reads mixed, and the pad says it's muted to a screen reader and in its
 /// hover text (its badge is the same speaker, drawn).
@@ -1800,6 +1936,74 @@ fn a_finder_drop_lands_on_the_tile_under_it() {
     lender.with(|c| assert_eq!(c.current_set().row_lengths().last(), Some(&1), "below the last row: a row of its own"));
 }
 
+/// The captions under the option keys: the full names where every
+/// one fits its key, the short words where those fit, none narrower; the keys keep their
+/// full names for screen readers whichever shows.
+#[test]
+fn option_captions_fall_back_and_keep_their_names() {
+    let got = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let out = got.clone();
+    let mut h = Harness::new_ui(move |ui| {
+        let words = |w: f32| pad_options::caption_words(w, |text| icons::caption_width(ui, text)).map(|f| f(PadOption::Pausable));
+        *out.borrow_mut() = vec![words(56.0), words(34.0), words(24.0)];
+    });
+    h.run();
+    assert_eq!(*got.borrow(), [Some("Pausable"), Some("Pause"), None], "the names at the widest key, short words in the inspector's column, none narrower");
+    // In the app, whichever shows: the inspector's keys are named in full.
+    for size in [vec2(1500.0, 900.0), vec2(720.0, 800.0)] {
+        let mut b = Board::new(ThemeKind::Console);
+        b.harness.set_size(size);
+        b.run("view.select", json!({"tile": "Air Horn"}));
+        for name in ["Loop", "Solo", "Pausable", "One-shot", "Hold", "Disabled"] {
+            assert!(b.harness.get_all_by_label(name).any(|n| n.accesskit_node().role() == Role::Button), "{size:?}: {name}");
+        }
+        assert!(b.harness.query_by_label("Pause").is_none() && b.harness.query_by_label("Off").is_none(), "{size:?}: the captions aren't names");
+    }
+}
+
+/// The editor's Tab order (2026-12-12), kept on purpose: the toolbar, the waveform, the
+/// transport, then the fields.
+#[test]
+fn the_editor_s_tab_order_runs_toolbar_waveform_transport_fields() {
+    for theme in [ThemeKind::Console, ThemeKind::Panel] {
+        let mut b = Board::new(theme);
+        b.run("view.inspector", json!({"open": false}));
+        b.run("view.editor", json!({"tile": "#1"}));
+        b.harness.get_by_label("Zoom to fit").focus();
+        b.harness.run_steps(2);
+        let mut seen = vec![b.focused().unwrap_or_default()];
+        for _ in 0..40 {
+            b.press(Key::Tab);
+            let f = b.focused().unwrap_or_default();
+            if f == "Trim start, time" {
+                seen.push(f);
+                break;
+            }
+            seen.push(f);
+        }
+        let at = |name: &str| seen.iter().position(|s| s == name).unwrap_or_else(|| panic!("{theme:?}: Tab never reached {name:?}: {seen:?}"));
+        let order = ["Zoom to fit", "Zoom to trim", "Zoom in", "Reset Trim", "Snap", "Waveform view", "Preview", "Trim start, time"];
+        let places: Vec<usize> = order.iter().map(|n| at(n)).collect();
+        assert!(places.windows(2).all(|w| w[0] < w[1]), "{theme:?}: {order:?} came at {places:?} in {seen:?}");
+    }
+}
+
+/// Snap goes onto the next row with the rest of a toolbar that doesn't fit, never past the
+/// editor's right edge (it used to sit in a scope the row couldn't wrap): across a sweep of
+/// window widths through the bands where the toolbar wraps.
+#[test]
+fn snap_wraps_with_the_toolbar() {
+    let mut b = Board::new(ThemeKind::Console);
+    b.run("view.editor", json!({"tile": "#1"}));
+    for width in (720..=1500).step_by(10) {
+        b.harness.set_size(vec2(width as f32, 900.0));
+        b.harness.run_steps(3);
+        let right = b.harness.get_all_by_label("Close Editor").map(|n| n.rect()).find(|r| r.width() < 40.0).expect("the editor's close cross").right();
+        let snap = b.harness.get_all_by_label("Snap").find(|n| n.accesskit_node().role() == Role::Button).expect("Snap").rect();
+        assert!(snap.right() <= right + 1.0, "{width} px: Snap ends at {} past the editor's edge at {right}", snap.right());
+    }
+}
+
 /// D-152: the full editor on a locked set's tile is visibly read-only, in both looks. A
 /// banner says so with Unlock; the handles, the trim and marker fields and the actions
 /// that would change the tile are disabled and say so; previewing, the cursor and the
@@ -1823,8 +2027,9 @@ fn the_editor_of_a_locked_tile_is_read_only() {
         for name in ["Trim start, read-only", "Trim end, read-only", "Vamp start, read-only", "Vamp end, read-only", "Marker Hit, read-only"] {
             assert!(slider(&b, name), "{theme:?}: {name} is a disabled slider");
         }
+        // The controls of that name, not a text label (the "Vamp" column's heading).
         let disabled = |b: &Board, name: &str| {
-            let nodes: Vec<_> = b.harness.get_all_by_label(name).collect();
+            let nodes: Vec<_> = b.harness.get_all_by_label(name).filter(|n| !matches!(n.accesskit_node().role(), Role::Label | Role::Unknown)).collect();
             !nodes.is_empty() && nodes.iter().all(|n| n.accesskit_node().is_disabled())
         };
         for name in [
@@ -2626,4 +2831,500 @@ fn a_subtitle_line_is_added_moved_and_deleted_from_the_editor() {
         assert!(l[1].start >= 0.55 && l[1].end <= 0.75 + 1e-9, "{theme:?}: over the selection, its word on the sound in it: {:?}", l[1]);
         assert_eq!(lender.with(|c| c.editor_word.map(|w| w.line)), Some(1), "{theme:?}: the new line is selected");
     }
+}
+
+// ── hosted sets (src/app/quip_sets.rs) ─────────────────────────────────────────
+
+impl Board {
+    /// A board connected to a mock QuipClipper that keeps hosted sets.
+    fn hosted(theme: ThemeKind) -> (Board, String, crate::quip::sets::tests::Shared) {
+        let (base, state) = crate::quip::sets::tests::mock();
+        let mut b = Board::new(theme);
+        b.run("quip.connect", json!({"url": base, "token": "tok", "check": false}));
+        (b, base, state)
+    }
+
+    fn set_id(&self, name: &str) -> Uuid {
+        let lender = self.harness.state().lender.clone();
+        lender.with(|c| c.store.library.sets.iter().find(|s| s.name == name).map(|s| s.id)).unwrap_or_else(|| panic!("no set {name}"))
+    }
+
+    /// Click an item in a set's menu, held open as the `setmenu` script step does.
+    fn set_menu_click(&mut self, set: Uuid, item: &str) {
+        self.harness.state_mut().set_menu_script = Some(set);
+        self.harness.run_steps(3);
+        self.click(item);
+        self.harness.state_mut().set_menu_script = None;
+        self.harness.run_steps(3);
+    }
+
+    fn sets_prompt(&self) -> Option<quip_sets::SetsPrompt> {
+        self.harness.state().hosted.prompts.front().cloned()
+    }
+
+    fn transfers_done(&mut self) {
+        let lender = self.harness.state().lender.clone();
+        self.until("the transfers to finish", |_| lender.with(|c| c.quip_sets.busy() == 0));
+        self.harness.run_steps(3);
+    }
+
+    /// The label of the Sets list's row for this hosted set name, once it says `state`.
+    fn sets_row(&mut self, name: &str, state: &str) -> String {
+        let want = format!("{name}, ");
+        self.until(&format!("the Sets row {name:?} to say {state:?}"), |b| {
+            b.harness.query_all_by_role(Role::ListItem).any(|n| n.accesskit_node().label().is_some_and(|l| l.starts_with(&want) && l.ends_with(state)))
+        });
+        self.harness.query_all_by_role(Role::ListItem).filter_map(|n| n.accesskit_node().label()).find(|l| l.starts_with(&want)).unwrap_or_default()
+    }
+
+    fn requests(state: &crate::quip::sets::tests::Shared) -> Vec<String> {
+        state.lock().unwrap().log.clone()
+    }
+
+    /// A set's link: its server, hosted id and revision.
+    fn link(&self, set: Uuid) -> Option<(String, String, u64)> {
+        let lender = self.harness.state().lender.clone();
+        lender.with(|c| c.store.library.sets.iter().find(|s| s.id == set).and_then(|s| s.hosted.as_ref()).map(|h| (h.server.clone(), h.id.clone(), h.revision)))
+    }
+
+    fn notice(&self) -> String {
+        let lender = self.harness.state().lender.clone();
+        lender.with(|c| c.notice.as_ref().map(|n| n.text.clone()).unwrap_or_default())
+    }
+
+    /// The title of the prompt on screen (its dialog's name).
+    fn prompt_title(&self) -> Option<String> {
+        self.harness.root().children_recursive().filter(|n| n.accesskit_node().role() == Role::Dialog).find_map(|n| n.accesskit_node().label())
+    }
+
+    /// The name of the control with the keyboard focus.
+    fn focused(&self) -> Option<String> {
+        self.harness.root().children_recursive().find(|n| n.accesskit_node().is_focused()).and_then(|n| n.accesskit_node().label())
+    }
+
+    /// Upload a set to the mock as the CLI would (no prompt), and wait for it.
+    fn upload(&mut self, set: &str, server: &str, confirmed: bool) -> String {
+        self.run("quip.sets.upload", json!({"set": set, "server": server, "confirmed": confirmed}));
+        self.transfers_done();
+        let id = self.set_id(set);
+        self.link(id).expect("linked").1
+    }
+
+    /// Change a hosted set from another library (so the server's copy moves on).
+    fn change_on_server(base: &str, hid: &str, set: &str, to: &str) {
+        let (mut other, root) = crate::quip::sets::tests::empty(base);
+        other.execute("quip.sets.open", json!({"id": hid})).unwrap();
+        crate::quip::sets::tests::title(&mut other, set, 0, to);
+        other.execute("quip.sets.push", json!({"set": set})).unwrap();
+        drop(other);
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    fn retitle(&mut self, set: Uuid, n: usize, to: &str) {
+        let lender = self.harness.state().lender.clone();
+        let tile = lender.with(|c| c.store.library.sets.iter().find(|s| s.id == set).unwrap().tiles[n].id);
+        self.run("tile.set", json!({"tile": tile, "title": to}));
+    }
+}
+
+#[test]
+fn hosted_sets_upload_list_conflict_and_pull_from_the_window() {
+    use crate::quip::sets::tests::{empty, title};
+    let (mut b, base, state) = Board::hosted(ThemeKind::Console);
+    let lender = b.harness.state().lender.clone();
+    let dir = lender.with(|c| c.store.data_dir.clone());
+    let night = b.set_id("Game Night");
+
+    // An unlinked set's menu has Upload only; the first send asks, Cancel has the focus.
+    b.harness.state_mut().set_menu_script = Some(night);
+    b.harness.run_steps(3);
+    assert!(b.harness.query_by_label("Push to QuipClipper").is_none() && b.harness.query_by_label("Unlink from QuipClipper").is_none());
+    b.harness.state_mut().set_menu_script = None;
+    b.set_menu_click(night, "Upload to QuipClipper");
+    assert!(matches!(b.sets_prompt(), Some(quip_sets::SetsPrompt::FirstSend { .. })), "{:?}", b.sets_prompt());
+    let host = crate::quip::host_of(&base);
+    let title_text = format!("Send sets to QuipClipper at {host}?");
+    assert!(b.harness.root().children_recursive().any(|n| n.accesskit_node().role() == Role::Dialog && n.accesskit_node().label().as_deref() == Some(title_text.as_str())), "a named dialog");
+    assert!(b.harness.query_by_label_contains("and all its audio will be sent to QuipClipper").is_some());
+    // Space, the board's key, presses Cancel: nothing is sent and nothing remembered.
+    b.press(Key::Space);
+    assert_eq!(b.sets_prompt(), None);
+    assert!(!Board::requests(&state).iter().any(|r| r.starts_with("POST")), "nothing sent");
+    assert!(!crate::quip::sets_confirmed(&dir, &base).unwrap());
+
+    // Upload: sent, linked, and the server is remembered as confirmed (beside its token).
+    b.set_menu_click(night, "Upload to QuipClipper");
+    b.click("Upload");
+    b.transfers_done();
+    let hid = lender.with(|c| c.store.library.sets.iter().find(|s| s.id == night).and_then(|s| s.hosted.as_ref()).map(|h| h.id.clone())).expect("linked");
+    assert!(crate::quip::sets_confirmed(&dir, &base).unwrap());
+    assert!(!std::fs::read_to_string(dir.join("Library.json")).unwrap().contains("sets_confirmed"), "not in the library");
+    // Now it's Push, Pull and Unlink, and a push isn't asked about again.
+    b.set_menu_click(night, "Push to QuipClipper");
+    assert_eq!(b.sets_prompt(), None);
+    assert!(lender.with(|c| c.notice.as_ref().is_some_and(|n| n.text.contains("nothing to push"))));
+
+    // The window's Sets tab reads the list once (a GET, never a download) and says how
+    // each stands; the linked row's name in the tab row's label is the set's mark.
+    let before = Board::requests(&state).len();
+    b.run("view.quip", json!({"tab": "sets"}));
+    let row = b.sets_row("Game Night", "in step");
+    assert!(row.contains("tiles") && row.contains("changed"), "{row}");
+    let seen = Board::requests(&state)[before..].to_vec();
+    assert_eq!(seen.iter().filter(|r| r.starts_with("GET /api/sets")).count(), 1, "one look at the list: {seen:?}");
+    assert!(!seen.iter().any(|r| r.starts_with("GET /api/sets/") || r.starts_with("PUT") || r.starts_with("POST")), "nothing downloaded or sent: {seen:?}");
+    assert!(b.harness.query_by_label_contains("Game Night, set 1 of").is_some_and(|n| n.accesskit_node().label().unwrap().contains("linked to QuipClipper")));
+    assert!(gaps(&b, "sets tab").is_empty(), "{:?}", gaps(&b, "sets tab"));
+
+    // Another library opens it and pushes a change: Refresh shows it newer on the server;
+    // a change here too makes both changed.
+    let (mut other, _root) = empty(&base);
+    other.execute("quip.sets.open", json!({"id": hid})).unwrap();
+    title(&mut other, "Game Night", 0, "Doorbell");
+    other.execute("quip.sets.push", json!({"set": "Game Night"})).unwrap();
+    b.click("Refresh");
+    b.sets_row("Game Night", "newer on the server");
+    let first = lender.with(|c| c.store.library.sets.iter().find(|s| s.id == night).unwrap().tiles[0].id);
+    b.run("tile.set", json!({"tile": first, "title": "Mine"}));
+    b.sets_row("Game Night", "both changed");
+
+    // Push is refused (409): the prompt names both revisions; Keep Both opens theirs as a
+    // second set and unlinks mine.
+    b.set_menu_click(night, "Push to QuipClipper");
+    b.transfers_done();
+    match b.sets_prompt() {
+        Some(quip_sets::SetsPrompt::Conflict { theirs, mine, .. }) => assert_eq!((theirs, mine), (Some(2), 1)),
+        p => panic!("expected the conflict prompt, got {p:?}"),
+    }
+    for label in ["Keep Mine", "Take Theirs", "Keep Both", "Cancel"] {
+        assert!(b.harness.query_by_label(label).is_some(), "{label}");
+    }
+    assert!(gaps(&b, "conflict prompt").is_empty(), "{:?}", gaps(&b, "conflict prompt"));
+    b.click("Keep Both");
+    b.transfers_done();
+    b.harness.run_steps(3);
+    let (mine, theirs) = lender.with(|c| {
+        let sets = &c.store.library.sets;
+        let mine = sets.iter().find(|s| s.id == night).map(|s| (s.hosted.is_none(), s.tiles[0].title.clone()));
+        let theirs = sets.iter().find(|s| s.id != night && s.hosted.as_ref().is_some_and(|h| h.id == hid)).map(|s| s.tiles[0].title.clone());
+        (mine, theirs)
+    });
+    assert_eq!(mine, Some((true, "Mine".to_owned())), "mine is kept, unlinked");
+    assert_eq!(theirs.as_deref(), Some("Doorbell"), "theirs is a second, linked set");
+
+    // Pull over changes made here asks; Pull and Discard Mine takes the server's copy.
+    let copy = lender.with(|c| c.store.library.sets.iter().find(|s| s.hosted.as_ref().is_some_and(|h| h.id == hid)).map(|s| (s.id, s.tiles[0].id))).unwrap();
+    b.run("tile.set", json!({"tile": copy.1, "title": "Local edit"}));
+    b.set_menu_click(copy.0, "Pull from QuipClipper");
+    assert!(matches!(b.sets_prompt(), Some(quip_sets::SetsPrompt::PullOver { .. })), "{:?}", b.sets_prompt());
+    assert!(b.harness.query_by_label("Pull and Discard Mine").is_some());
+    assert!(gaps(&b, "pull prompt").is_empty(), "{:?}", gaps(&b, "pull prompt"));
+    b.click("Pull and Discard Mine");
+    b.transfers_done();
+    let now = lender.with(|c| c.store.library.sets.iter().find(|s| s.id == copy.0).map(|s| s.tiles[0].title.clone()));
+    assert_eq!(now.as_deref(), Some("Doorbell"));
+    assert_eq!(b.sets_prompt(), None);
+}
+
+#[test]
+fn the_sets_tab_and_prompts_are_named_in_panel_too() {
+    let (mut b, base, state) = Board::hosted(ThemeKind::Panel);
+    let lender = b.harness.state().lender.clone();
+    b.run("quip.sets.upload", json!({"set": "Game Night", "confirmed": true}));
+    b.transfers_done();
+    b.run("view.quip", json!({"tab": "sets"}));
+    b.sets_row("Game Night", "in step");
+    assert!(gaps(&b, "panel sets tab").is_empty(), "{:?}", gaps(&b, "panel sets tab"));
+    // Every prompt, as the window draws it.
+    let set = b.set_id("Game Night");
+    let link = b.link(set).map(|(s, i, _)| (s, i));
+    let prompts = [
+        quip_sets::SetsPrompt::Conflict { set, name: "Game Night".into(), theirs: Some(3), mine: 2, targets: 1, link: link.clone(), partial: false },
+        quip_sets::SetsPrompt::PullOver { set, name: "Game Night".into(), targets: 2, link: link.clone(), partial: false },
+        quip_sets::SetsPrompt::FirstSend { server: base.clone(), name: "Game Night".into(), send: quip_sets::Send::Upload { set, server: base.clone(), link: link.clone() } },
+        quip_sets::SetsPrompt::Partial {
+            name: "Game Night".into(),
+            message: "1 tile of “Game Night” has no audio here (“Horn”); nothing was sent".into(),
+            retry: inv!("quip.sets.push", {"set": set, "partial": true}),
+            follow: quip_sets::Follow::Plain { set },
+            link: link.clone(),
+        },
+    ];
+    for p in prompts {
+        b.harness.state_mut().hosted.prompts.push_back(p.clone());
+        b.harness.run_steps(3);
+        assert!(gaps(&b, "panel prompt").is_empty(), "{p:?}: {:?}", gaps(&b, "panel prompt"));
+        // Cancel has the focus: Enter answers Cancel, and nothing is asked or started.
+        assert_eq!(b.focused().as_deref(), Some("Cancel"), "{p:?}");
+        let (asked, jobs) = (Board::requests(&state).len(), lender.with(|c| c.quip_sets.json()));
+        b.press(Key::Enter);
+        assert_eq!(b.sets_prompt(), None, "{p:?}");
+        assert_eq!(Board::requests(&state).len(), asked, "{p:?}: nothing asked of the server");
+        assert_eq!(lender.with(|c| c.quip_sets.json()), jobs, "{p:?}: no transfer started");
+        assert!(lender.with(|c| c.store.library.sets.iter().find(|s| s.id == set).is_some_and(|s| s.hosted.is_some())), "{p:?}: still linked");
+    }
+    // The set row's link mark: the row says it, and its hover text says how it stands.
+    let row = b.harness.query_by_label_contains("Game Night, set 1 of").map(|n| n.accesskit_node().label().unwrap_or_default());
+    assert!(row.is_some_and(|l| l.contains("linked to QuipClipper")));
+    let text = lender.with(|c| c.store.library.sets[0].clone());
+    let (tip, attention) = b.harness.state().link_text(&text).expect("linked");
+    assert!(tip.contains("in step") && tip.contains("revision 1") && !attention, "{tip}");
+}
+
+#[test]
+fn hosted_set_retries_keep_their_flags_and_focus_starts_on_cancel() {
+    let (mut b, base, state) = Board::hosted(ThemeKind::Console);
+    let lender = b.harness.state().lender.clone();
+    let night = b.set_id("Game Night");
+    let hid = b.upload("Game Night", &base, true);
+
+    // The server's copy moves on; here a tile's audio goes missing and another changes.
+    Board::change_on_server(&base, &hid, "Game Night", "Theirs");
+    let file = lender.with(|c| c.store.media_dir.join(c.store.library.sets.iter().find(|s| s.id == night).unwrap().tiles[1].file.clone().unwrap()));
+    std::fs::remove_file(&file).unwrap();
+    b.retitle(night, 0, "Mine");
+
+    // Push: the missing audio asks; Push Without Them meets the 409; Keep Mine sends it
+    // over theirs, still without the tile (no second missing-audio prompt).
+    b.set_menu_click(night, "Push to QuipClipper");
+    b.transfers_done();
+    assert!(matches!(b.sets_prompt(), Some(quip_sets::SetsPrompt::Partial { .. })), "{:?}", b.sets_prompt());
+    b.click("Push Without Them");
+    b.transfers_done();
+    assert!(matches!(b.sets_prompt(), Some(quip_sets::SetsPrompt::Conflict { .. })), "{:?}", b.sets_prompt());
+    // The click on the last prompt's button doesn't carry over: Cancel has the focus.
+    assert_eq!(b.focused().as_deref(), Some("Cancel"), "the new prompt starts on Cancel");
+    b.click("Keep Mine");
+    b.transfers_done();
+    assert_eq!(b.sets_prompt(), None, "no loop back to the missing-audio prompt");
+    assert_eq!(b.link(night).map(|l| l.2), Some(3), "pushed over revision 2");
+
+    // A pull over local changes of a set the server can't give whole: Pull and Discard
+    // Mine meets the unreadable tile; Take the Rest pulls, still discarding (no loop back
+    // to the pull prompt).
+    let patchy_id = crate::quip::sets::tests::seed_incomplete(&state, &b.dir.0);
+    b.run("quip.sets.open", json!({"id": patchy_id, "partial": true}));
+    b.transfers_done();
+    let patchy = b.set_id("Patchy");
+    b.set_menu_click(patchy, "Pull from QuipClipper");
+    assert!(matches!(b.sets_prompt(), Some(quip_sets::SetsPrompt::PullOver { .. })), "{:?}", b.sets_prompt());
+    b.click("Pull and Discard Mine");
+    b.transfers_done();
+    assert!(matches!(b.sets_prompt(), Some(quip_sets::SetsPrompt::Partial { .. })), "{:?}", b.sets_prompt());
+    assert_eq!(b.focused().as_deref(), Some("Cancel"));
+    b.click("Take the Rest");
+    b.transfers_done();
+    assert_eq!(b.sets_prompt(), None, "no loop back to the pull prompt");
+    assert!(b.notice().contains("Pulled “Patchy” without 1 tile"), "{}", b.notice());
+
+    // Keep Both that meets the unreadable tile offers to take the rest too; once the copy
+    // is in, this set is unlinked. Undo takes the copy away and leaves this set unlinked
+    // (D-317: undo never changes a link).
+    b.set_menu_click(patchy, "Pull from QuipClipper");
+    b.click("Keep Both");
+    b.transfers_done();
+    assert!(matches!(b.sets_prompt(), Some(quip_sets::SetsPrompt::Partial { .. })), "Keep Both offers the rest: {:?}", b.sets_prompt());
+    b.click("Take the Rest");
+    b.transfers_done();
+    let copies = || lender.with(|c| c.store.library.sets.iter().filter(|s| s.hosted.as_ref().is_some_and(|h| h.id == patchy_id)).count());
+    assert_eq!(copies(), 1, "the copy is in, linked");
+    assert_eq!(b.link(patchy), None, "this one unlinked");
+    b.run("edit.undo", json!({}));
+    assert_eq!(copies(), 0, "undo takes the copy away");
+    assert!(lender.with(|c| c.store.library.set_index(patchy).is_some()) && b.link(patchy).is_none(), "and doesn't link this one again");
+}
+
+#[test]
+fn take_theirs_names_the_targets_it_loses_and_pulls() {
+    let (mut b, base, _state) = Board::hosted(ThemeKind::Console);
+    let night = b.set_id("Game Night");
+    // A cue in Game Night that acts on another set: a pull loses it.
+    b.run("tile.addAction", json!({"kind": "stop", "targets": ["set:Theatre Cues"], "set": "Game Night"}));
+    let hid = b.upload("Game Night", &base, true);
+    Board::change_on_server(&base, &hid, "Game Night", "Theirs");
+    b.retitle(night, 0, "Mine");
+    b.set_menu_click(night, "Push to QuipClipper");
+    b.transfers_done();
+    assert!(matches!(b.sets_prompt(), Some(quip_sets::SetsPrompt::Conflict { .. })), "{:?}", b.sets_prompt());
+    assert!(b.harness.query_by_label_contains("action target in another set will be lost").is_some(), "Take Theirs names what a pull loses");
+    b.click("Take Theirs");
+    b.transfers_done();
+    let lender = b.harness.state().lender.clone();
+    assert_eq!(lender.with(|c| c.store.library.sets.iter().find(|s| s.id == night).unwrap().tiles[0].title.clone()), "Theirs");
+    assert_eq!(b.sets_prompt(), None);
+}
+
+#[test]
+fn a_prompt_acts_on_the_link_it_showed_and_waits_its_turn() {
+    let (mut b, base, state) = Board::hosted(ThemeKind::Console);
+    let dir = b.harness.state().lender.with(|c| c.store.data_dir.clone());
+    let (base2, state2) = crate::quip::sets::tests::mock();
+    b.run("quip.connect", json!({"url": base2, "token": "tok", "check": false}));
+    let night = b.set_id("Game Night");
+    let cues = b.set_id("Theatre Cues");
+
+    // A first push asks about the server it's linked to; linked elsewhere meanwhile (the
+    // CLI uploads it to the second server), the answer sends nothing and confirms nothing.
+    b.upload("Game Night", &base, false);
+    b.retitle(night, 0, "Changed");
+    b.set_menu_click(night, "Push to QuipClipper");
+    match b.sets_prompt() {
+        Some(quip_sets::SetsPrompt::FirstSend { server, .. }) => assert_eq!(server, base),
+        p => panic!("expected the first-send prompt, got {p:?}"),
+    }
+    assert!(b.harness.query_by_label("Push").is_some(), "a push's prompt says Push");
+    b.run("quip.sets.upload", json!({"set": "Game Night", "server": base2}));
+    b.transfers_done();
+    // What a push sends or asks: the set's read (asked first), its clips, any PUT.
+    let puts = |s: &crate::quip::sets::tests::Shared| {
+        Board::requests(s)
+            .iter()
+            .filter(|r| {
+                let path = r.split_whitespace().nth(1).unwrap_or("").split('?').next().unwrap_or("");
+                let one_set = r.starts_with("GET ") && path.starts_with("/api/sets/") && path.matches('/').count() == 3;
+                r.starts_with("PUT") || (r.starts_with("POST") && path.ends_with("/media")) || one_set
+            })
+            .count()
+    };
+    let before = (puts(&state), puts(&state2));
+    b.click("Push");
+    b.transfers_done();
+    assert_eq!((puts(&state), puts(&state2)), before, "nothing sent");
+    assert!(!crate::quip::sets_confirmed(&dir, &base).unwrap() && !crate::quip::sets_confirmed(&dir, &base2).unwrap(), "nothing confirmed");
+    assert!(b.notice().contains("meanwhile"), "{}", b.notice());
+
+    // A conflict prompt for a set unlinked meanwhile: Keep Mine sends nothing.
+    b.run("quip.sets.unlink", json!({"set": "Game Night"}));
+    let hid = b.upload("Game Night", &base, true);
+    Board::change_on_server(&base, &hid, "Game Night", "Theirs");
+    b.retitle(night, 0, "Mine");
+    b.set_menu_click(night, "Push to QuipClipper");
+    b.transfers_done();
+    assert!(matches!(b.sets_prompt(), Some(quip_sets::SetsPrompt::Conflict { .. })), "{:?}", b.sets_prompt());
+    b.run("quip.sets.unlink", json!({"set": "Game Night"}));
+    let before = puts(&state);
+    b.click("Keep Mine");
+    b.transfers_done();
+    assert_eq!(puts(&state), before, "nothing sent");
+    assert!(b.notice().contains("unlinked meanwhile"), "{}", b.notice());
+
+    // A prompt that comes while another is up waits for it: Theatre Cues' push meets a
+    // conflict while Game Night's pull prompt is on screen.
+    let hid = b.upload("Game Night", &base, true);
+    let cues_id = b.upload("Theatre Cues", &base, true);
+    b.run("set.unlock", json!({"set": "Theatre Cues"}));
+    Board::change_on_server(&base, &cues_id, "Theatre Cues", "Theirs");
+    b.retitle(cues, 0, "Mine");
+    b.retitle(night, 0, "Edited here");
+    let _ = hid;
+    // A push asks the server first, and that answer is the conflict: held until the
+    // pull prompt is up.
+    state.lock().unwrap().hold_set_reads = true;
+    b.set_menu_click(cues, "Push to QuipClipper");
+    b.set_menu_click(night, "Pull from QuipClipper");
+    let pull_title = "Pull over your changes to “Game Night”?".to_owned();
+    assert_eq!(b.prompt_title(), Some(pull_title.clone()));
+    state.lock().unwrap().hold_set_reads = false;
+    b.transfers_done();
+    b.harness.run_steps(3);
+    assert_eq!(b.prompt_title(), Some(pull_title), "the pull prompt stays up");
+    b.click("Cancel");
+    assert_eq!(b.prompt_title().as_deref(), Some("“Theatre Cues” changed on QuipClipper"), "then the conflict");
+    assert_eq!(b.focused().as_deref(), Some("Cancel"));
+    b.click("Cancel");
+    assert_eq!(b.prompt_title(), None);
+}
+
+#[test]
+fn a_409_on_the_write_raises_the_conflict_prompt_too() {
+    let (mut b, base, state) = Board::hosted(ThemeKind::Console);
+    let night = b.set_id("Game Night");
+    b.upload("Game Night", &base, true);
+    b.retitle(night, 0, "Mine");
+    // In step when asked; someone writes before the manifest lands.
+    state.lock().unwrap().sneak = true;
+    b.set_menu_click(night, "Push to QuipClipper");
+    b.transfers_done();
+    assert!(matches!(b.sets_prompt(), Some(quip_sets::SetsPrompt::Conflict { .. })), "{:?}", b.sets_prompt());
+    assert!(Board::requests(&state).iter().any(|r| r.starts_with("PUT") && r.contains("/manifest")), "the write was made");
+    b.click("Cancel");
+    assert_eq!(b.sets_prompt(), None);
+}
+
+#[test]
+fn a_list_read_during_a_push_doesnt_hide_it() {
+    let (mut b, base, state) = Board::hosted(ThemeKind::Console);
+    let night = b.set_id("Game Night");
+    b.upload("Game Night", &base, true);
+    b.run("view.quip", json!({"tab": "sets"}));
+    b.sets_row("Game Night", "in step");
+    // The states aren't worked out again on a timer, only after the library changes.
+    let at = b.harness.state().restated().expect("worked out");
+    for _ in 0..30 {
+        b.harness.run_steps(1);
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(b.harness.state().restated(), Some(at), "nothing changed, nothing worked out again");
+    b.retitle(night, 0, "Changed");
+    b.sets_row("Game Night", "changes to push");
+    // Another library uploads a set, so the list changed; Refresh asks, and its answer
+    // (the list before the push) is held until the push is done.
+    let (mut other, root) = crate::quip::sets::tests::with_set(&base, "Other", &[440.0]);
+    other.execute("quip.sets.upload", json!({})).unwrap();
+    drop(other);
+    std::fs::remove_dir_all(root).ok();
+    state.lock().unwrap().hold_lists = true;
+    b.click("Refresh");
+    b.set_menu_click(night, "Push to QuipClipper");
+    b.transfers_done();
+    state.lock().unwrap().hold_lists = false;
+    b.sets_row("Game Night", "in step");
+}
+
+#[test]
+fn first_push_upload_as_new_running_transfers_and_gone_opens() {
+    let (mut b, base, state) = Board::hosted(ThemeKind::Console);
+    let dir = b.harness.state().lender.with(|c| c.store.data_dir.clone());
+    let night = b.set_id("Game Night");
+    let lender = b.harness.state().lender.clone();
+
+    // A set linked without the first-send prompt (the CLI): its first push asks.
+    b.upload("Game Night", &base, false);
+    b.retitle(night, 0, "Changed");
+    b.set_menu_click(night, "Push to QuipClipper");
+    assert!(matches!(b.sets_prompt(), Some(quip_sets::SetsPrompt::FirstSend { send: quip_sets::Send::Push { .. }, .. })), "{:?}", b.sets_prompt());
+    b.click("Push");
+    b.transfers_done();
+    assert_eq!(b.link(night).map(|l| l.2), Some(2));
+    assert!(crate::quip::sets_confirmed(&dir, &base).unwrap());
+
+    // While a transfer runs, the status bar names it.
+    state.lock().unwrap().hold_lists = true;
+    b.run("quip.sets.pull", json!({"set": "Game Night", "discard": true}));
+    assert_eq!(lender.with(|c| c.quip_sets.summary()).as_deref(), Some("Pulling “Game Night”"));
+    assert!(b.harness.query_all_by_label_contains("Pulling “Game Night”").next().is_some(), "shown");
+    state.lock().unwrap().hold_lists = false;
+    b.transfers_done();
+
+    // Deleted on the server: Refresh shows it gone, and Upload as New links a new copy.
+    let old = b.link(night).unwrap().1;
+    crate::quip::sets::tests::drop_hosted(&state, &old);
+    b.run("view.quip", json!({"tab": "sets"}));
+    b.click("Refresh");
+    b.sets_row("Game Night", "gone from the server");
+    b.set_menu_click(night, "Upload as New to QuipClipper");
+    b.transfers_done();
+    let new = b.link(night).unwrap().1;
+    assert_ne!(new, old, "a new hosted set");
+
+    // A hosted set deleted between the list and Open: the notice says so, without
+    // pointing at a set menu there's no set for.
+    b.run("quip.sets.unlink", json!({"set": "Game Night"}));
+    b.click("Refresh");
+    b.sets_row("Game Night", "not opened");
+    crate::quip::sets::tests::drop_hosted(&state, &new);
+    b.click("Open Game Night");
+    b.transfers_done();
+    let n = b.notice();
+    assert!(n.contains("no hosted set") && !n.contains("menu"), "{n}");
 }

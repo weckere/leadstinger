@@ -51,6 +51,20 @@ done; `--keep-going` runs the rest and keeps what worked. As with undo, settings
 and playback aren't put back. A step that starts an export, a transcription or an import
 isn't waited for inside the batch; `run` waits for it afterwards, as a single command does.
 
+A step can use what an earlier step returned. In its `params`, `{"$step": n}` stands for
+step n's `id` (what `set.create` or `tile.duplicate` returns), and `{"$step": n, "get":
+"added.0"}` for any field of its result, by a dotted path where numbers index lists:
+
+```
+{"command": "set.create", "params": {"name": "Encore"}}
+{"command": "tile.add", "params": {"paths": ["/clips/bow.wav"], "set": {"$step": 1}}}
+{"command": "tile.set", "params": {"tile": {"$step": 2, "get": "added.0"}, "title": "Bow"}}
+```
+
+A reference must name an earlier step; one to a step that failed (with `--keep-going`), or
+to a field its result doesn't have, fails that step. `--safe` checks what a reference
+became, so it can't smuggle in a file outside `--allow-dir`.
+
 To see what a script would change first, add `--dry-run`:
 
 ```
@@ -65,7 +79,9 @@ imports, recordings or playback); `batch.run` with `dryRun: true` is the same fo
 
 A tile can be named by its id, its title (case doesn't matter; the current set is
 searched first), `Set Name/Tile Title`, `key:q` (the tile with that hotkey in the
-current set) or `#3` (the third tile in the current set). A set can be named by its id,
+current set), `#3` (the third tile in the current set) or `Set Name/#3` (the third tile
+in that set, whichever set is up; `#2/#3` is the second set's third; a tile really titled
+`Set Name/#3` wins). A set can be named by its id,
 its name or `#2`. A name that matches more than one is refused, and the candidates are
 listed.
 
@@ -257,7 +273,10 @@ the current set, and an argument of 1 or more is a press, below 1 a release.
 |---|---|---|
 | `/ls/tile/N/trigger` | `[f]` | tile N, as its hotkey would |
 | `/ls/key/K` | `[f]` | the tile with hotkey K |
-| `/ls/trigger` | `s:tile [f]` | a tile by name, id or Set/Title |
+| `/ls/trigger` | `s:tile [f]` | a tile by name, id, Set/Title or Set/#N |
+| `/ls/set` | `s:set` or `f` | `set.select`: a set by name, id or `#N`, or a number (its position; 0 does nothing, so a key's release is ignored) |
+| `/ls/set/next`, `/ls/set/prev` | `[f]` | `set.next` / `set.prev`, on the press; they stop at the last and first set |
+| `/ls/set/S/tile/N/trigger` | `[f]` | tile N of set S (both positions), as its hotkey would, without changing the current set |
 | `/ls/play`, `/ls/stop`, `/ls/playon` | `s:tile` | `tile.play` / `tile.stop` / `tile.playOn` (`/ls/release`, its old name, still works) |
 | `/ls/jump` | `s:tile s:marker` | `tile.jump` |
 | `/ls/go` | | `cue.go` |
@@ -273,7 +292,10 @@ every five seconds:
 | Address | Value |
 |---|---|
 | `/ls/set` | `s` the current set's name |
-| `/ls/tiles` | `f` how many tiles it has |
+| `/ls/set/position` | `f` its position, from 1 |
+| `/ls/sets` | `f` how many sets there are |
+| `/ls/set/S/name` | `s` set S's name, for every set: keys that jump to a set can show its name |
+| `/ls/tiles` | `f` how many tiles the current set has |
 | `/ls/tile/N/state` | `f` 0 stopped, 1 playing, 2 paused |
 | `/ls/tile/N/title` | `s` |
 | `/ls/tile/N/color` | `s` the colour's name (`red`, `blue`, ...) |
@@ -313,7 +335,7 @@ An address that goes away (a tile removed, a smaller set) is sent once more as `
 
 | Command | What it does | Parameters | Needs |
 |---|---|---|---|
-| `batch.run` | Run a script | `{steps ([{command, params?}], at most 2000), atomic? (default true: when a step fails, the sets and tiles go back as they were and nothing is recorded), dryRun? (default false: true runs the steps, reports what they would change and then puts everything back; only queries and changes that undo can take back are allowed)}  runs the steps one after another with nothing else acting in between, as one undo step (Script); as with undo, settings, the view and playback aren't put back, and a background job a step starts (an export, a transcription, an import) isn't waited for → {ok, steps: [{step, command, ok, result \| error}], failed (the step that failed, or null), rolledBack, dryRun, undo (Script, or null when nothing changed or it was put back), changes: {sets: {added, removed, changed: [{set, name, fields}]}, tiles: {added, removed, changed: [{tile, title, set, fields}]}}}` | library (works with the app closed) |
+| `batch.run` | Run a script | `{steps ([{command, params?}], at most 2000; in a step's params, {"$step": n} is what an earlier step n returned as its id, and {"$step": n, "get": "added.0"} any field of its result, by a dotted path), atomic? (default true: when a step fails, the sets and tiles go back as they were and nothing is recorded), dryRun? (default false: true runs the steps, reports what they would change and then puts everything back; only queries and changes that undo can take back are allowed)}  runs the steps one after another with nothing else acting in between, as one undo step (Script); as with undo, settings, the view and playback aren't put back, and a background job a step starts (an export, a transcription, an import) isn't waited for → {ok, steps: [{step, command, ok, result \| error}], failed (the step that failed, or null), rolledBack, dryRun, undo (Script, or null when nothing changed or it was put back), changes: {sets: {added, removed, changed: [{set, name, fields}]}, tiles: {added, removed, changed: [{tile, title, set, fields}]}}}` | library (works with the app closed) |
 
 ### tile
 
@@ -348,7 +370,7 @@ An address that goes away (a tile removed, a smaller set) is sent once more as `
 | `tile.pause` | Pause a tile | `{tile}` (positional: `tile`) | running app |
 | `tile.resume` | Resume a paused tile | `{tile}` (positional: `tile`) | running app |
 | `tile.random` | Play a Random Tile | `{set? (default current; "*" for every set), color? (only tiles of this colour)}  every tile in the pool plays once before any repeats, so never the last pick; disabled, empty and action tiles are left out; the Random button (D-171); the status bar says what it played → {tile, title, left}` (positional: `set`) | running app |
-| `tile.preview` | Preview a tile | `{tile, from?, to? (seconds into the file: just that stretch, once, without its vamp, loop, fades or link; the editor's Play Selection)}  play it, or stop it quickly if it's sounding (the context menu's Play/Stop); with Preview to on and its device not open, nothing plays (code preview_unavailable), never on Main` (positional: `tile`) | running app |
+| `tile.preview` | Preview a tile | `{tile, from?, to? (seconds into the file: just that stretch, once, without its vamp, loop, fades or link; the editor's Play Selection), restart? (default false: play the preview again from its start, or from `from`, instead of stopping it; refused with not_previewing while it plays live; the editor's To start)}  play it, or stop it quickly if it's sounding (the context menu's Play/Stop); with Preview to on and its device not open, nothing plays (code preview_unavailable), never on Main` (positional: `tile`) | running app |
 | `tile.render` | Export Audio | `{tile? \| tiles? (default the selection), path? (the file to write, or a folder for several tiles; without it the app opens the Export Audio window), format? (wav\|flac; default the path's extension, else wav), rate? (Hz, 8000-192000; default the clip's)}  the tile with trim, fades, volume, gain, speed, pitch and channel mix applied, once through (24-bit, stereo); runs in the background and the CLI waits for it; the library is untouched → {job, format, files, skipped}` (positional: `path`) | read-only |
 | `tile.list` | List tiles | `{set? (default current; "*" for all), query? (the words a search finds, as tile.search matches them)}  → [{id, title, set, position, row, slot (counting blanks; column is the same), key, loop, solo, pausable, one_shot, hold, disabled, duration, ...}]` (positional: `set`) | read-only |
 | `tile.search` | Search tiles | `{query (words; every one must be found, in any order, ignoring case and accents), set? (default every set, the current one first)}  searches each tile's title, the name of the file it was made from, its notes and its subtitles → [{tile, title, set, position, matched: [{field: title\|file\|notes\|subtitles, text (the line that matched)}]}]` (positional: `query`) | read-only |
@@ -550,7 +572,7 @@ An address that goes away (a tile removed, a smaller set) is sent once more as `
 | `view.zoom` | Zoom | `{zoom: in\|out\|reset or a percent (50–300)}  in and out step through 50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300 → {zoom}` (positional: `zoom`) | library (works with the app closed) |
 | `view.settings` | Settings · ⌘, / Ctrl+Comma | `{open? (default true)}` (positional: `open`) | running app |
 | `view.shortcuts` | Keyboard Shortcuts | `{}` | running app |
-| `view.quip` | Browse QuipClipper | `{open? (default: toggle, or open when anything else is given), server? (a connected one), folder?, query?, new? (true: list the clips new since last time, on server or the first with any, and count them as seen)}  the QuipClipper window: a connected server's clips library, to preview and add from (quip.browse, quip.preview, quip.add) → {open, server?, new?}` (positional: `open`) | running app |
+| `view.quip` | Browse QuipClipper | `{open? (default: toggle, or open when anything else is given), server? (a connected one), folder?, query?, new? (true: list the clips new since last time, on server or the first with any, and count them as seen), tab? (clips\|sets: which list shows; without it, folder, query and new show clips)}  the QuipClipper window: a connected server's clips library, to preview and add from (quip.browse, quip.preview, quip.add), and its hosted sets, to open, pull and push (quip.sets.*) → {open, server?, new?}` (positional: `open`) | running app |
 | `view.about` | About | `{}` | running app |
 | `view.screenshot` | Save a screenshot | `{path (a .png), window? (a set open in a window of its own: that window instead of the main one)}  the window once it has settled; the file appears a moment later (up to a second when the window is hidden)` (positional: `path`) | running app |
 
@@ -586,7 +608,7 @@ An address that goes away (a tile removed, a smaller set) is sent once more as `
 
 | Command | What it does | Parameters | Needs |
 |---|---|---|---|
-| `device.list` | List output devices | `→ {devices: [name], current}` | running app |
+| `device.list` | List output devices | `→ {devices: [name], current, audio (CoreAudio, PipeWire or ALSA)}` | running app |
 | `device.set` | Choose the output device | `{name (null = system default)}` (positional: `name`) | library (works with the app closed) |
 | `device.reconnect` | Reconnect the output device | `{}` | running app |
 
@@ -594,7 +616,7 @@ An address that goes away (a tile removed, a smaller set) is sent once more as `
 
 | Command | What it does | Parameters | Needs |
 |---|---|---|---|
-| `output.list` | List outputs | `→ {outputs: [{name, device, channel, open}], errors, preview: {on, device, open}, devices}` | running app |
+| `output.list` | List outputs | `→ {outputs: [{name, device, channel, open}], errors, preview: {on, device, open}, devices, audio}` | running app |
 | `output.add` | Add an output | `{name? (default "Output N"), device? (null = system default), channel? (first of its pair, from 1; default 1)}  tiles can then be routed to it with tile.set output` (positional: `name`) | library (works with the app closed) |
 | `output.set` | Change an output | `{name, device?, channel?, rename?}` (positional: `name`) | library (works with the app closed) |
 | `output.remove` | Remove an output | `{name}  sends to it go; a tile with none left plays on Main` (positional: `name`) | library (works with the app closed) |
@@ -624,7 +646,7 @@ An address that goes away (a tile removed, a smaller set) is sent once more as `
 |---|---|---|---|
 | `quip.connect` | Connect to QuipClipper | `{url (the server's base URL, e.g. https://quip.example), token? (its API token, QC_API_TOKEN; - reads it from stdin; none: a server with no password, asked first and sent no credentials), check? (default true: try the token on the server first)}  keeps the token in quip-servers.json in the data folder, readable only by you, never in the library or set files; the server's links then open → {server, checked}` (positional: `url`) | library (works with the app closed) |
 | `quip.disconnect` | Disconnect from QuipClipper | `{url}  forgets the server's token (a paired one is revoked on the server too); its links are refused again → {server, removed, revoked}` (positional: `url`) | library (works with the app closed) |
-| `quip.list` | List QuipClipper servers | `→ [{server, added (Unix time), token (has one), paired}]  the connected servers, never their tokens` | read-only |
+| `quip.list` | List QuipClipper servers | `→ [{server, added (Unix time), token (has one), paired, sets_confirmed (the window's first-send prompt for hosted sets was answered yes)}]  the connected servers, never their tokens` | read-only |
 | `quip.pair` | Pair with QuipClipper | `{url, cancel? (true: stop waiting), ask? (the window asks first, as a pair link does)}  asks the server for a pairing and returns at once; QuipClipper shows the code with Allow and Deny, and on Allow gives this app a token of its own (revocable there). A server without pairing that has no password connects without a token → {server, status: starting\|waiting\|connected\|denied\|expired\|cancelled\|failed, code?, approve_url?, message?}; the CLI waits for the answer, showing the code` (positional: `url`) | library (works with the app closed) |
 | `quip.pairing` | QuipClipper pairings | `{url?}  → [{server, status, code?, approve_url?, expires_in?, token?, message?}]  the pairings started since the app started` (positional: `url`) | read-only |
 | `quip.discover` | Find QuipClipper on the network | `{again? (default true: look again)}  listens a few seconds for QuipClipper's mDNS advertisement (_quipclipper._tcp; QuipClipper's QC_ADVERTISE) and checks each answer is QuipClipper; connected servers aren't listed → {looking, found: [{server, name, address, protected}], error}; the CLI waits for the look to finish` | library (works with the app closed) |
@@ -633,4 +655,11 @@ An address that goes away (a tile removed, a smaller set) is sent once more as `
 | `quip.search` | Search QuipClipper's clips | `{query, server?, folder? (default: the whole library), kind?}  every clip under the folder with all the words in its line, file name, source, show or episode, newest first → as quip.browse` (positional: `query`) | read-only |
 | `quip.new` | New in QuipClipper | `{server?, mark? (default false: true counts them as seen)}  the clips added since they were last seen (the cursor is kept beside the token, never in the library); the first look at a server is the baseline and finds none → as quip.browse, plus {since, baseline, marked}` (positional: `server`) | library (works with the app closed) |
 | `quip.add` | Add from QuipClipper | `{clip (its path in the clips library), server?, set? (by name, created if missing; default current), title? (default: the line)}  quip.import with the clip's metadata: as FLAC when the server offers it, trimmed to the line when its ends are known, notes saying where it's from; a set file (.lsset) is imported as a set → as quip.import, or {set, downloading} for a set file` (positional: `clip`) | library (works with the app closed) |
+| `quip.sets.list` | List QuipClipper's hosted sets | `{server? (default: the only one connected), cached? (default false: true answers from the list last read, asking the server nothing, and is refused with code not_read before it has been read and after a push or upload to that server, which forgets it)}  the server's hosted sets by name (its list's ETag is sent back, so an unchanged list costs little), each with the local set linked to it and how they stand → {server, sets: [{id, name, revision, created, updated, tiles, bytes, local ({set, name, revision, local_changed} or null), state: not_opened\|in_step\|local_changes\|server_newer\|both_changed}], count, gone: [{set, name, id, revision, state: gone}] (linked sets the server no longer has), jobs: {running: [{job, op, set, name, fraction, downloading}], finished: [{job, op, set, ok, result \| error}]}}` (positional: `server`) | read-only |
+| `quip.sets.status` | Show a set's QuipClipper link | `{set? (default current)}  how a linked set stands against its hosted copy; refused with code not_linked for a set that has none → {set, name, server, id, revision (last pulled or pushed), server_revision (null: gone), server_name, local_changed, state: in_step\|local_changes\|server_newer\|both_changed\|gone, jobs (as quip.sets.list)}` (positional: `set`) | read-only |
+| `quip.sets.open` | Open a hosted set | `{id (the hosted set's id, from quip.sets.list), server? (default: the only one connected), again? (default false: a set already opened is selected instead, and one being opened is refused with code busy; true opens a second linked copy), partial? (default false: when tiles of it can't be read here, nothing is added and the error has code incomplete, naming them; true opens the rest, and the set then never reads as in step)}  downloads the set and adds it after yours as a set linked to it: its clips by content hash (ones the library has are copied, every download checked against its hash), or the whole set file when it carries a theme (installed as import does) → {set, name, server, id, revision, tiles, opened, skipped (titles left out with partial), theme ({id, name, used: false} installed, not put in use)}, {set, already} when it was open, or with a window {job, op, running} at once; a set the server doesn't have is refused with code gone` (positional: `id`) | library (works with the app closed) |
+| `quip.sets.pull` | Pull from QuipClipper | `{set? (default current), discard? (default false: a set changed since its last pull or push is refused with code local_changes; true replaces those changes, including ones made while it downloads), partial? (as quip.sets.open)}  the server's copy replaces the set's tiles and settings in place: same set id and place, a tile matching a local one by clip and title keeps its id, one undo step; action targets into other sets are lost (targets_lost counts them); refused for a locked set; the set's link stays when the server has gone (code gone) → {set, name, pulled (false: already in step), revision, tiles, kept, discarded, targets_lost, skipped, theme}, or with a window {job, op, running}` (positional: `set`) | library (works with the app closed) |
+| `quip.sets.push` | Push to QuipClipper | `{set? (default current), overwrite? (default false: when the server's copy changed since the last pull or push, nothing is sent and the error has code conflict, naming both revisions; true sends it over the server's), partial? (default false: tiles whose audio is missing here are refused with code missing_audio, naming them, since the server's copy would lose them; true sends the set without them), confirmed? (true: remember beside the server's token that sending sets to it was confirmed, as the window's first-send prompt does; kept when the transfer lands and only if some of the set went to the server, not when it is busy, has nothing to push, is refused for missing audio or size, or is refused as stale or gone before anything was sent)}  the set as the hosted set's new revision: the server's revision is read first, so a stale push is refused (code conflict) before anything is sent; then only the clips and pictures the server doesn't hold go up, and the manifest; the whole set file goes instead when a user theme is in use (it travels only there) or the server lacks those endpoints; the server's copy is named as QuipClipper names one (at most 80 characters); the local set doesn't change, a set with nothing changed sends nothing; a clip over 1 GB or a set over 8 GB (the whole set, not only what is new) is refused with code too_big before anything is sent; refused by --safe; a hosted set gone from the server is code gone (upload it instead) → {set, name, pushed, revision, base_revision, overwrote, warnings (any the server sent with its answer), left_out, mode: incremental\|whole, whole_because: theme\|server\|null, media_sent, media_held (clips and pictures sent and already on the server; null for the whole file), bytes_sent}, or with a window {job, op, running}` (positional: `set`) | library (works with the app closed) |
+| `quip.sets.upload` | Upload to QuipClipper | `{set? (default current), name? (the hosted set's name, 1-80 characters; default the set's, numbered by the server when taken), server? (default: the only one connected), partial?, confirmed? (as quip.sets.push)}  the set exported alone as a new hosted set, and linked to it (a set linked already is linked to the new one instead); the size caps of quip.sets.push hold (code too_big); refused by --safe → {set, name, server, id, server_name, revision, warnings, left_out}, or with a window {job, op, running}` (positional: `set`) | library (works with the app closed) |
+| `quip.sets.unlink` | Unlink from QuipClipper | `{set? (default current)}  the set forgets its hosted copy; nothing is deleted here or on the server, and undo doesn't bring the link back → {set, name, unlinked, server, id}` (positional: `set`) | library (works with the app closed) |
 | `quip.preview` | Preview a QuipClipper clip | `{clip, server?, stop? (true: stop the preview), title?}  fetches the clip into memory (never saved) and plays it on the Preview output, or on Main when Preview to is off, as tile.preview does (Preview to on with its device not open: refused, code preview_unavailable); again, or another clip, stops it first → {clip, title, loading} or {stopped}` (positional: `clip`) | running app |

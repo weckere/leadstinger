@@ -78,6 +78,11 @@ impl Unpacked {
         Ok(Unpacked { root: pack_root(&dir), dir })
     }
 
+    /// A folder made elsewhere (a hosted set's download), removed when this is dropped.
+    pub fn adopt(dir: PathBuf) -> Unpacked {
+        Unpacked { root: pack_root(&dir), dir }
+    }
+
     /// The pack folder inside (see [`pack_root`]).
     pub fn root(&self) -> &Path {
         &self.root
@@ -218,6 +223,119 @@ pub fn import(store: &mut Store, path: &Path) -> Result<Import> {
     Ok(Import { sets: imported, theme, farrago })
 }
 
+/// What [`replace`] did to the set.
+pub struct Replaced {
+    /// False: tiles couldn't come in and `partial` wasn't given, so nothing changed.
+    pub applied: bool,
+    /// The file's tiles that couldn't come in (their clip is missing or can't be read).
+    pub skipped: Vec<String>,
+    /// Tiles the set has now.
+    pub tiles: usize,
+    /// Of those, the ones that kept the id of the local tile they match.
+    pub kept: usize,
+    /// The theme the file carried, installed (not put in use), or why it couldn't be.
+    pub theme: Option<std::result::Result<themes::Imported, String>>,
+}
+
+/// Replace the tiles and settings of the set at `si` with the one set in a set file or
+/// pack folder, keeping the set's id, place and QuipClipper link (a hosted set's pull,
+/// D-313). A pulled tile whose clip (`clip_hash` of its file in the pack) and title match
+/// a local tile (`old_hash` of its Media file) takes that tile's id, so bindings and
+/// action targets elsewhere still find it. The name is the file's, numbered if another
+/// set has it. A theme in the file is installed but not put in use. When a tile of the
+/// file can't come in, nothing changes unless `partial` (D-321).
+pub(crate) fn replace(
+    store: &mut Store,
+    path: &Path,
+    si: usize,
+    partial: bool,
+    clip_hash: &dyn Fn(&Path) -> Option<String>,
+    old_hash: &dyn Fn(&Store, &str) -> Option<String>,
+) -> Result<Replaced> {
+    let mut unpacked = None;
+    let dir = if path.is_dir() {
+        pack_root(path)
+    } else if path.is_file() {
+        unpacked.insert(Unpacked::new(path)?).root().to_path_buf()
+    } else {
+        bail!("{} doesn't exist", path.display());
+    };
+    let manifest = load_manifest(&dir)?;
+    if manifest.sets.len() != 1 {
+        bail!("it holds {} sets, not one", manifest.sets.len());
+    }
+    let old_keys = manifest.format.as_deref() == Some(FORMAT) && manifest.version.unwrap_or(1) < 3;
+    let gs = &manifest.sets[0];
+    let (fresh_id, _, ids) = import_set(store, &dir, gs, "set file", old_keys);
+    resolve_actions(store, &manifest, &[Some((fresh_id, ids.clone()))]);
+    let fi = store.library.set_index(fresh_id).expect("just added");
+    let mut fresh = store.library.sets.remove(fi);
+    let skipped: Vec<String> = gs
+        .tiles
+        .iter()
+        .zip(&ids)
+        .filter(|(_, id)| id.is_none())
+        .map(|(gt, _)| gt.title.clone().filter(|t| !t.trim().is_empty()).unwrap_or_else(|| gt.file.clone()))
+        .collect();
+    if !skipped.is_empty() && !partial {
+        // The clips already on their way in go again.
+        for f in fresh.tiles.iter().flat_map(|t| t.file.iter().chain(&t.image)) {
+            store.release_media(f);
+        }
+        if let Some(u) = unpacked {
+            store.keep_until_imported(u);
+        }
+        return Ok(Replaced { applied: false, skipped, tiles: 0, kept: 0, theme: None });
+    }
+    // Match pulled tiles to local ones by clip and title, each local tile once.
+    let mut old: Vec<(Uuid, String, Option<String>)> = store.library.sets[si]
+        .tiles
+        .iter()
+        .map(|t| (t.id, t.title.clone(), t.file.as_deref().and_then(|f| old_hash(store, f))))
+        .collect();
+    let mut ids_map: HashMap<Uuid, Uuid> = HashMap::new();
+    for (gt, id) in gs.tiles.iter().zip(&ids) {
+        let Some(id) = id else { continue };
+        let Some(t) = fresh.tiles.iter().find(|t| t.id == *id) else { continue };
+        let hash = if gt.file.is_empty() { None } else { crate::starter::inside(&dir, &gt.file).and_then(|p| clip_hash(&p)) };
+        let Some(hash) = hash else { continue };
+        if let Some(k) = old.iter().position(|(_, title, h)| h.as_deref() == Some(hash.as_str()) && *title == t.title) {
+            ids_map.insert(*id, old.remove(k).0);
+        }
+    }
+    let old_id = store.library.sets[si].id;
+    for t in &mut fresh.tiles {
+        if let Some(keep) = ids_map.get(&t.id) {
+            t.id = *keep;
+        }
+        if let Some(a) = &mut t.action {
+            for tg in &mut a.targets {
+                if let Some(keep) = tg.tile.and_then(|x| ids_map.get(&x)) {
+                    tg.tile = Some(*keep);
+                }
+                if tg.set == Some(fresh_id) {
+                    tg.set = Some(old_id);
+                }
+            }
+        }
+    }
+    let gone: Vec<String> = store.library.sets[si].tiles.iter().flat_map(|t| t.file.iter().chain(&t.image).cloned()).collect();
+    fresh.id = old_id;
+    fresh.hosted = store.library.sets[si].hosted.take();
+    let tiles = fresh.tiles.len();
+    store.library.sets[si] = fresh;
+    store.library.sets[si].name = unique_name(store, si);
+    for f in gone {
+        store.release_media(&f);
+    }
+    store.mark_dirty();
+    let theme = manifest.theme_file.as_deref().map(|file| install_theme(store, &dir, file));
+    if let Some(u) = unpacked {
+        store.keep_until_imported(u);
+    }
+    Ok(Replaced { applied: true, skipped, tiles, kept: ids_map.len(), theme })
+}
+
 /// Install the theme a set file carries, replacing an installed one of the same name.
 fn install_theme(store: &Store, dir: &Path, file: &str) -> std::result::Result<themes::Imported, String> {
     let path = crate::starter::inside(dir, file).ok_or_else(|| format!("its theme {file:?} is outside the file"))?;
@@ -281,14 +399,87 @@ pub struct Exported {
 /// name has no extension). The file is written beside its final name and renamed into
 /// place, so a failed export never leaves half a file under that name.
 pub fn export(store: &mut Store, set_idxs: &[usize], path: &Path) -> Result<Exported> {
-    // Clips still being copied in are waited for; a conversion can take minutes, so that
-    // is refused instead.
+    ready(store)?;
+    let store = &*store;
+    let path = if path.extension().is_none() { path.with_extension(EXTENSION) } else { path.to_path_buf() };
+    let built = build(store, set_idxs, true)?;
+    if built.tiles_written == 0 {
+        bail!("there is nothing to export: no tile has its audio");
+    }
+    let bytes = write(&store.media_dir, &built, &path)?;
+    let Built { skipped, tiles_written, theme, .. } = built;
+    Ok(Exported { path, sets: set_idxs.len(), tiles: tiles_written, bytes, skipped, theme })
+}
+
+/// Clips still being copied in are waited for; a conversion can take minutes, so that is
+/// refused instead. Called before anything reads the library's media to send or export.
+pub(crate) fn ready(store: &mut Store) -> Result<()> {
     if let Some((_, i)) = store.importing().find(|(_, i)| i.busy()) {
         bail!("“{}” is still {}. Export once it's done, or cancel the import", i.file_name(), i.verb().to_lowercase());
     }
     store.finish_imports();
-    let store = &*store;
-    let path = if path.extension().is_none() { path.with_extension(EXTENSION) } else { path.to_path_buf() };
+    Ok(())
+}
+
+/// The user theme in use, when a set file exported now would carry it (D-173).
+pub(crate) fn user_theme(store: &Store) -> Option<String> {
+    store.library.theme_name.clone().filter(|id| themes::themes_dir(&store.data_dir).join(id).join(themes::THEME_FILE).is_file())
+}
+
+/// Write what [`build`] made into a set file at `path`, reading its clips from
+/// `media_dir`; its size. Needs no [`Store`], so it can run off the ui thread (a push
+/// falling back to the whole file, D-337). Written beside its final name and renamed into
+/// place, so a failed write never leaves half a file under that name.
+pub(crate) fn write(media_dir: &Path, built: &Built, path: &Path) -> Result<u64> {
+    let Built { manifest, files, theme_files, .. } = built;
+    let part = path.with_extension(format!("{EXTENSION}.part"));
+    let write = || -> Result<()> {
+        let mut zip = ZipWriter::new(File::create(&part).with_context(|| format!("creating {}", part.display()))?);
+        let deflated = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        zip.start_file("manifest.json", deflated)?;
+        zip.write_all(&serde_json::to_vec_pretty(manifest)?)?;
+        for (name, bytes) in theme_files {
+            zip.start_file(name.as_str(), deflated)?;
+            zip.write_all(bytes)?;
+        }
+        for (name, media) in files {
+            let src = media_dir.join(media);
+            let size = std::fs::metadata(&src)?.len();
+            // Compressed audio and pictures gain nothing from deflate; WAV and AIFF do.
+            let raw = matches!(Path::new(media).extension().and_then(|e| e.to_str()), Some("wav" | "aif" | "aiff"));
+            let options = SimpleFileOptions::default()
+                .compression_method(if raw { CompressionMethod::Deflated } else { CompressionMethod::Stored })
+                .large_file(size > u32::MAX as u64);
+            zip.start_file(name.as_str(), options)?;
+            std::io::copy(&mut File::open(&src).with_context(|| format!("reading {}", src.display()))?, &mut zip)?;
+        }
+        zip.finish()?;
+        Ok(())
+    };
+    if let Err(e) = write() {
+        std::fs::remove_file(&part).ok();
+        return Err(e);
+    }
+    std::fs::rename(&part, path).with_context(|| format!("saving {}", path.display()))?;
+    Ok(std::fs::metadata(path)?.len())
+}
+
+/// A set file's contents before they're written: the manifest, and which Media file each
+/// of its paths holds.
+pub(crate) struct Built {
+    pub manifest: Manifest,
+    /// (path in the zip, file in Media)
+    pub files: Vec<(String, String)>,
+    theme_files: Vec<(String, Vec<u8>)>,
+    /// "set / title" of each tile left out because its audio isn't in Media.
+    pub skipped: Vec<String>,
+    pub tiles_written: usize,
+    theme: Option<String>,
+}
+
+/// The manifest and file list [`export`] writes for the sets at `set_idxs`, with the user
+/// theme in use when `with_theme`. Tiles whose audio isn't in Media are left out.
+pub(crate) fn build(store: &Store, set_idxs: &[usize], with_theme: bool) -> Result<Built> {
     let mut manifest = Manifest {
         format: Some(FORMAT.into()),
         version: Some(VERSION),
@@ -302,7 +493,7 @@ pub fn export(store: &mut Store, set_idxs: &[usize], path: &Path) -> Result<Expo
     let mut tiles_written = 0;
     // The user theme in use goes along, in a folder no set's folder takes (D-173).
     let mut theme_files: Vec<(String, Vec<u8>)> = Vec::new();
-    let theme = store.library.theme_name.clone().filter(|id| themes::themes_dir(&store.data_dir).join(id).join(themes::THEME_FILE).is_file());
+    let theme = user_theme(store).filter(|_| with_theme);
     if let Some(id) = &theme {
         let folder = format!("{id}.{}", themes::EXTENSION);
         for (rel, bytes) in themes::files(&themes::themes_dir(&store.data_dir).join(id))? {
@@ -436,41 +627,7 @@ pub fn export(store: &mut Store, set_idxs: &[usize], path: &Path) -> Result<Expo
         }
         manifest.sets.push(pack);
     }
-    if tiles_written == 0 {
-        bail!("there is nothing to export: no tile has its audio");
-    }
-
-    let part = path.with_extension(format!("{EXTENSION}.part"));
-    let write = || -> Result<()> {
-        let mut zip = ZipWriter::new(File::create(&part).with_context(|| format!("creating {}", part.display()))?);
-        let deflated = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
-        zip.start_file("manifest.json", deflated)?;
-        zip.write_all(&serde_json::to_vec_pretty(&manifest)?)?;
-        for (name, bytes) in &theme_files {
-            zip.start_file(name.as_str(), deflated)?;
-            zip.write_all(bytes)?;
-        }
-        for (name, media) in &files {
-            let src = store.media_dir.join(media);
-            let size = std::fs::metadata(&src)?.len();
-            // Compressed audio and pictures gain nothing from deflate; WAV and AIFF do.
-            let raw = matches!(Path::new(media).extension().and_then(|e| e.to_str()), Some("wav" | "aif" | "aiff"));
-            let options = SimpleFileOptions::default()
-                .compression_method(if raw { CompressionMethod::Deflated } else { CompressionMethod::Stored })
-                .large_file(size > u32::MAX as u64);
-            zip.start_file(name.as_str(), options)?;
-            std::io::copy(&mut File::open(&src).with_context(|| format!("reading {}", src.display()))?, &mut zip)?;
-        }
-        zip.finish()?;
-        Ok(())
-    };
-    if let Err(e) = write() {
-        std::fs::remove_file(&part).ok();
-        return Err(e);
-    }
-    std::fs::rename(&part, &path).with_context(|| format!("saving {}", path.display()))?;
-    let bytes = std::fs::metadata(&path)?.len();
-    Ok(Exported { path, sets: set_idxs.len(), tiles: tiles_written, bytes, skipped, theme })
+    Ok(Built { manifest, files, theme_files, skipped, tiles_written, theme })
 }
 
 /// A snake_case enum's name, as the manifest writes it.

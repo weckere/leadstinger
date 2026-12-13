@@ -94,6 +94,14 @@ impl PadKey {
         (row < KEYED_ROWS).then(|| KEY_ROWS[row % KEY_ROWS.len()].chars().nth(at)).flatten().map(|key| PadKey { key, alt: row >= KEY_ROWS.len() })
     }
 
+    /// The other keys of this key's keyboard row, with its Option state: those to its
+    /// right first, then the row from its start.
+    pub fn row_mates(self) -> impl Iterator<Item = PadKey> {
+        let row = KEY_ROWS.iter().find(|r| r.contains(self.key)).copied().unwrap_or("");
+        let at = row.chars().position(|c| c == self.key).unwrap_or(0);
+        row.chars().skip(at + 1).chain(row.chars().take(at)).map(move |key| PadKey { key, alt: self.alt })
+    }
+
     /// The `i`th key in board order for Auto columns, whose rows change with the window
     /// (D-189): each keyboard row filled before the next, then the four again with Option.
     pub fn nth(i: usize) -> Option<PadKey> {
@@ -195,8 +203,10 @@ pub fn auto_keys(set: &SoundSet, grid: GridMode) -> Vec<Option<PadKey>> {
 }
 
 /// Give every tile its key: a key set by hand stays (the first tile keeps one that two
-/// were given), and every other tile takes its slot's automatic key unless a hand-set
-/// one has it.
+/// were given), and every other tile takes its slot's automatic key. A tile whose slot's
+/// key a hand-set one has takes the next free key in that keyboard row instead (D-309):
+/// rightwards, then from the row's start, never a key another tile's own slot gives it;
+/// none when the row is used up.
 pub fn rekey(set: &mut SoundSet, grid: GridMode) {
     let auto = auto_keys(set, grid);
     let mut taken = HashSet::new();
@@ -205,9 +215,15 @@ pub fn rekey(set: &mut SoundSet, grid: GridMode) {
             t.hotkey_manual = false;
         }
     }
-    for (t, key) in set.tiles.iter_mut().zip(auto) {
+    let by_hand = taken.clone();
+    for (t, key) in set.tiles.iter_mut().zip(&auto) {
         if !t.hotkey_manual {
-            t.hotkey = key.filter(|k| !taken.contains(k));
+            t.hotkey = key.filter(|k| taken.insert(*k));
+        }
+    }
+    for (t, key) in set.tiles.iter_mut().zip(&auto) {
+        if let Some(key) = key.filter(|k| !t.hotkey_manual && by_hand.contains(k)) {
+            t.hotkey = key.row_mates().find(|k| taken.insert(*k));
         }
     }
 }
@@ -755,10 +771,11 @@ mod tests {
         s.rows = vec![3];
         rekey(&mut s, GridMode::Rows);
         let (a, c) = (s.tiles[0].id, s.tiles[2].id);
-        // C takes 1 by hand: A, whose slot gives 1, has no key now.
+        // C takes 1 by hand: A, whose slot gives 1, takes the row's next free key (D-309).
+        // 2 is B's own, 3 is free now that C has 1.
         set_hotkey(&mut s.tiles, c, key("1"));
         rekey(&mut s, GridMode::Rows);
-        assert_eq!(names(&s), ["-", "2", "1"]);
+        assert_eq!(names(&s), ["3", "2", "1"]);
         // C moves to the front: its key goes with it, and A's slot gives A 2.
         let moved = s.tiles.remove(2);
         s.tiles.insert(0, moved);
@@ -780,6 +797,46 @@ mod tests {
         rekey(&mut s, GridMode::Rows);
         assert_eq!(names(&s), ["alt+z", "2", "3"]);
         assert_eq!(tile_for_key(&s.tiles, PadKey::plain('2')).map(|t| t.id), Some(a));
+    }
+
+    #[test]
+    fn a_pad_whose_slot_key_is_hand_set_takes_the_next_free_key_in_its_row() {
+        // Two rows of 5 with mnemonic letters set by hand, and a ninth pad added: its slot
+        // (row 2, slot 4) gives r, which the first pad has, so it takes t.
+        let mut s = set(9);
+        s.rows = vec![5, 4];
+        for (i, k) in ["r", "n", "l", "s", "b", "w", "h", "d"].into_iter().enumerate() {
+            let id = s.tiles[i].id;
+            set_hotkey(&mut s.tiles, id, key(k));
+        }
+        rekey(&mut s, GridMode::Rows);
+        assert_eq!(names(&s)[8], "t");
+        assert!(!s.tiles[8].hotkey_manual, "still automatic");
+        // A tenth pad's own slot gives t: it has t, and the ninth moves on to y.
+        s.tiles.push(Tile::default());
+        s.rows = vec![5, 5];
+        rekey(&mut s, GridMode::Rows);
+        assert_eq!(names(&s)[8..], ["y", "t"]);
+        // Past the row's end the search goes on from its start; with the whole keyboard
+        // row hand-set or a slot's own, there is no key.
+        let mut s = set(12);
+        s.rows = vec![12];
+        let last = s.tiles[11].id;
+        set_hotkey(&mut s.tiles, last, key("1"));
+        rekey(&mut s, GridMode::Rows);
+        assert_eq!(names(&s)[0], "=", "= is free: its slot's pad has 1 by hand");
+        let mut s = set(13);
+        s.rows = vec![13];
+        let (first, extra) = (s.tiles[0].id, s.tiles[12].id);
+        set_hotkey(&mut s.tiles, extra, key("1"));
+        rekey(&mut s, GridMode::Rows);
+        assert_eq!(s.tiles[0].hotkey, None, "every key of the row is a pad's own");
+        assert_eq!(names(&s)[1..], ["2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "=", "1"]);
+        // A key cleared by hand stays off; Option rows stay Option rows.
+        set_hotkey(&mut s.tiles, first, None);
+        rekey(&mut s, GridMode::Rows);
+        assert_eq!(s.tiles[0].hotkey, None);
+        assert_eq!(key("alt+]").unwrap().row_mates().next(), key("alt+q"));
     }
 
     #[test]

@@ -1,6 +1,6 @@
 [package]
 name = "leadstinger"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2021"
 rust-version = "1.95"
 description = "LeadStinger, a cross-platform soundboard for live use"
@@ -48,6 +48,9 @@ signal-hook = "0.4"
 # system's trusted certificates; no redirects followed for us, no gzip.
 ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier"] }
 url = "2"
+# SHA-256 for hosted sets' content hashes (src/quip/sets.rs): the ring rustls already
+# builds on (Apache-2.0 AND ISC), no new crate.
+ring = { version = "0.17", default-features = false }
 # Finding QuipClipper on the local network (src/quip/discover.rs, D-134): mDNS/DNS-SD,
 # pure Rust, no async runtime.
 mdns-sd = { version = "0.21", default-features = false }
@@ -55,6 +58,13 @@ mdns-sd = { version = "0.21", default-features = false }
 plist = { version = "1", default-features = false }
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 flacenc = { version = "0.5.1", default-features = false }
+
+[features]
+default = ["pipewire"]
+# Native PipeWire outputs on Linux (D-347): PipeWire sinks by name. Building it needs
+# libpipewire-0.3 (pkg-config) and libclang; `--no-default-features` builds ALSA only.
+# It compiles nothing on macOS or iPadOS.
+pipewire = ["cpal/pipewire"]
 
 [profile.release]
 lto = "thin"

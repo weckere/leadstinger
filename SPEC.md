@@ -345,7 +345,7 @@ pulls the board down while it's there (D-127).
   and a playhead marks the position. A selected, playing or paused dark pad is outlined
   outside its coloured border, with a gap, so the border never reads as one of them.
   Panel keeps its own layout whatever Coloured pads says (the key code top left, level
-  with the badges and clear of the rounded corner, D-204; the label bottom right), with the same badges in black, the Solo ring, a selected block
+  with the badges and clear of the rounded corner, D-204; the label bottom right, its lines starting clear of the rounded bottom-left corner), with the same badges in black, the Solo ring, a selected block
   (or the one a drag would drop on) outlined in white outside it with a black gap (3 px
   wide in high contrast), never one of the blocks' colours, and the label
   wrapping upward to four lines; its text badge reads Vamping, then Playing on, where it
@@ -688,35 +688,51 @@ pulls the board down while it's there (D-127).
   wide (D-203, D-211), and its edge drags it from 240 to 520 pt;
   the width isn't kept from one launch to the next. Every row fits the column: sliders,
   menus and fields take the room there is, and what doesn't fit beside a field goes on a
-  row under it, so nothing is cut off and the column never widens itself. Top to bottom:
-  - the tile's **Emoji** (a small field, D-253) and **name**, with its key beside them;
-    **Picture…** (a pop-up that previews the
-    picture and edits its layer, fit and opacity) and the **colour**, one swatch that
-    opens the palette;
+  row under it, so nothing is cut off and the column never widens itself. It follows the
+  order and grouping of the reference app's inspector where LeadStinger has the same
+  control, and most of its buttons are our own icons drawn in code in the theme's colours
+  (2026-12-12): each says what it does (and its keys) in its hover text and keeps its
+  name for screen readers. A toggled icon shows a bar under its glyph as well as the
+  accent (the action tile's Disabled, a bar under its name); Mute shows a red outline and
+  a cross on its speaker. Destructive icons (Record, Remove, a marker's remove) sit a
+  gap away from their neighbours. Words stay where an icon
+  would be a guess: the tabs, Edit, Replace Audio…, Normalise, Automatic, MIDI…, Key…,
+  Cancel, Unlock, Play On, + Marker at playhead and the set lock. Top to bottom:
+  - the tile's **name**, with its key beside it; under it the **Emoji** (a small field,
+    D-253), **Picture** (an icon; a pop-up that previews the picture and edits its layer,
+    fit and opacity) and the **colour**, one swatch that opens the palette;
   - the **hero**: the sound's waveform in the tile's colour, with the trim shaded off,
     draggable trim handles, the vamp and markers, the playhead and the tile's meter;
-    under it **to start** (play it again from the start, while it plays), **Preview**
-    (Stop while it sounds) as the big button filling the room between, and
-    **Fade Out** (over its stop fade, or 2 s for a tile without one); while the tile
-    records, **Stop Recording** takes the whole row; then the
-    position, **Edit…** (the full editor, D-096) and the length;
-  - the pad options, icon toggle buttons (Loop, Solo, Pausable, One-shot, Hold) lit in
-    the accent colour when on, and Disabled: three by three at the default width,
-    Disabled the sixth; where five fit across (the column dragged wider, at least 50 pt
-    each, their names shrinking a little) one row, with a smaller Disabled under it; with several
-    tiles selected, an option some of them have is outlined and reads "mixed", and a
-    click turns it on for all;
-  - the **volume**, with **Mute** (a speaker toggle, D-251) between its label and the
-    slider; with several tiles selected, mixed like an option;
-  - **tabs** (a segmented control, `view.inspector --tab`): **Play** (fades, the stop
+    under it three icons: **To start** (play it again from the start, while it plays),
+    **Preview** (a play glyph; a stop square while it sounds) as the big accent button
+    filling the room between (a plain key while the full editor is open, whose own
+    Preview is then the primary one; its hover text says it plays the same), and
+    **Fade Out** (a falling wedge; over its stop fade, or 2 s for a tile without one);
+    while the tile records, **Stop Recording** takes the
+    whole row; then the position, **Edit** (in the accent; Close Editor while the full
+    editor, D-096, is open) and the length;
+  - a rule; the pad options, one row of icon toggles (Loop, Solo, Pausable, One-shot,
+    Hold, Disabled) lit in the accent with a bar under the glyph when on, their names in
+    the hover text and a small caption under each key: the names
+    where they all fit, else short words (Pause, 1-shot, Off for Pausable, One-shot,
+    Disabled), else none rather than clipped; with several tiles selected, an option some
+    of them have is outlined with a dash at its corner and reads "mixed", and a click
+    turns it on for all;
+  - the **volume**: **Mute** (a speaker toggle, D-251) standing for the row's label,
+    then the slider, whose hover text starts "Volume"; with several tiles selected, mixed like an option;
+  - a rule; **tabs** (a segmented control, `view.inspector --tab`): **Play** (fades, the stop
     fade, the fade shape, ducking, and a bed's Duck to level), **Sound** (gain and Normalise, speed, pitch, outputs
     and sends, the exact trim, a multichannel file's channels), **Cue** (notes, the
     pre-wait, what starts the next cue, the vamp, markers and Play On, with what the vamp is
     doing: "Vamping: the next press plays on", "Playing on to the end") and **Control**
-    (the hotkey, MIDI pads and system-wide keys, the messages it sends);
+    (the hotkey, MIDI pads and system-wide keys, the messages it sends). Their small
+    actions are icons: a turning arrow puts a value back (speed to 1×, pitch to 0, the
+    trim to the whole file, a bed's Duck to the default), a cross clears (the hotkey, the
+    pads and keys, an action's target, a marker), a flag with a play triangle is a
+    marker's Jump;
   - a **footer** pinned to the bottom: what the sound is ("WAV · 44.1 kHz · stereo ·
-    0:06.0"), Replace Audio…, Record and Remove (on a row of its own, at the right,
-    when the three don't fit on one).
+    0:06.0"), then one row of Replace Audio…, **Record** (a red dot in a ring) and, at the right,
+    **Remove** (a red bin).
 
   The stop fade's slider reads **De-click** at 0 (no fade of its own, only the 0.1 s
   de-click every stop gets, D-205).
@@ -724,7 +740,8 @@ pulls the board down while it's there (D-127).
   The column scrolls when the window is short; the footer stays. An action tile shows
   its name and colour, what it does, Disabled, its cue and its keys. Several tiles
   show the colour, options and volume, and Play and Sound tabs of the settings they
-  share. A set's settings are its name, the lock, Grid or List, the row size (and its
+  share. A set's settings are its name, the lock, Grid or List (two icon toggles, as the
+  bottom bar's), the row size (and its
   rows), Continuous or Queued and its notes. ✕ (or the bottom bar's Inspector) hides the
   inspector; selecting doesn't show it again. Clicking a set in the sidebar shows its
   settings (it clears a tile selection in that set). Typing a set's name is one undo
@@ -972,7 +989,7 @@ in the library.
 
 ## Recording
 
-**Record** (Playback ▸ Record New Tile, ⏺ Record in a tile's inspector, `record.start`)
+**Record** (Playback ▸ Record New Tile, the red dot in a tile's inspector, `record.start`)
 captures the input chosen under Voice in Settings (the Record item's hover text names
 it). Recording into a tile replaces its audio; otherwise a new red tile at the end of the
 set receives it, and opens in the inspector. Either way the board scrolls to the tile. While
@@ -1004,7 +1021,10 @@ machine only unless "from other machines too" is ticked (OSC has no password), a
 refuses destructive commands, quitting, files and bindings. Addresses: `/ls/tile/3/trigger`,
 `/ls/key/q`, `/ls/trigger "Air Horn"`, `/ls/play|stop|playon "name"` (`/ls/release` is
 Play On's old name), `/ls/jump "name"
-"marker"`, `/ls/go`, `/ls/stopall`, `/ls/master 0.5`, `/ls/duck 1|0`, `/ls/resync`, and `/ls/cmd
+"marker"`, `/ls/set "name"` (or `"#3"`, or a number: the set's position, 0 doing nothing so
+a key's release is ignored), `/ls/set/next|prev` (on the press; they stop at the last and
+first set), `/ls/set/2/tile/3/trigger` (a set's slot,
+whichever set is up; the current set doesn't change), `/ls/go`, `/ls/stopall`, `/ls/master 0.5`, `/ls/duck 1|0`, `/ls/resync`, and `/ls/cmd
 "command" '{json}'` for anything else allowed. An argument of 1 is a press and 0 a
 release, as buttons send them. A binding with an `osc:/address` source takes any other
 address.
@@ -1017,7 +1037,9 @@ changes: `/ls/tile/N/state` (0 stopped, 1 playing, 2 paused), `/ls/tile/N/title`
 `/ls/tile/N/level` (0-1 to 0.01, the tile's meter on the window's meter curve, sampled ten
 times a second however fast the window draws, 0 the moment the tile stops; `osc.enable
 --levels false` leaves the level addresses out);
-`/ls/set` and `/ls/tiles` (the tile count); `/ls/cue/next` and `/ls/cue/next/title`,
+`/ls/set` (its name), `/ls/set/position` (from 1), `/ls/sets` (how many), `/ls/set/S/name` (every set's
+name by position, for keys that jump to it) and `/ls/tiles`
+(the tile count); `/ls/cue/next` and `/ls/cue/next/title`,
 `/ls/cue/current` (the cue pointer: the position GO last played, 0 for none);
 `/ls/now/title|remaining|progress|time|level` for the tile in the window's counter (the last one
 started while it sounds, else the playing tile that ends first); `/ls/master`, `/ls/duck`
@@ -1165,12 +1187,32 @@ subtitles has no lane, and the trim handles start under it.
   line break), or with Split Again, drops the line's word timings so it shows the even
   split again. A line without word timings keeps none when a word is retyped, split or
   joined: only its text changes.
-- **Icons** (D-276). The editor's actions are small icon buttons with their names on hover
-  and for screen readers: at the cursor, Add Marker, Start Here and End Here (Reset Trim
-  in words); for the selection, Trim to Selection, Vamp Selection, Play Selection (Stop
-  while it plays) and Clear Selection; for subtitles, the grip toggle, Start at Playhead,
-  Join Next, Reset Line, Split Again, Delete Line and Add Line (Auto-Align in words). The glyphs are drawn in
-  code, in the theme's button colours.
+- **Layout and icons** (D-276; arranged 2026-12-12 after the reference app's editor, with
+  our own features). Top to bottom: the title, with a close cross at the right (Close
+  Editor, its shortcut in the hover text, as the inspector's hide cross); a **toolbar**
+  of icon buttons, each with a small caption under it and its name and what it does on
+  hover and for screen readers, in groups divided by thin lines: the zoom (to fit, to the
+  trim, to the selection, in, out); at the cursor (Add Marker, Start Here, End Here, Reset
+  Trim, the turning arrow the inspector's Sound tab uses, with the same name and hover
+  text); with the selection (Trim to Selection, Vamp Selection, Play Selection, Stop while
+  it plays, and Clear Selection); and **Snap**, a toggle lit in the accent with a bar
+  under it when on, as the pad options are. The toolbar wraps in a narrow board. The
+  waveform fills the room under it. Under the waveform, one centred **transport** row:
+  where it plays (the file time; the trim start when stopped), To start (plays the preview
+  again from its start, or the selection's for Play Selection, on the Preview output:
+  `tile.preview restart`; greyed while the tile plays live, which it never touches), the
+  big accent Preview (Stop while it plays) and the file's length. The transport shows
+  while the waveform is still loading too. Then a line with what is shown and
+  what plays (and how much is selected), with the zoom's samples per point and the sample
+  rate in its hover text. Then the subtitle tools, and the exact times in **columns across
+  the width**: Trim, Vamp, Cursor and selection, Markers, each time's field and its samples
+  side by side; the markers move under the others when the width has no room for a
+  fourth column, and what doesn't fit scrolls, with a scroll bar showing. A disabled icon
+  is the same drawing in the same ink at lower contrast, in every theme. The subtitle
+  tools' actions are icons too: the grip toggle, Start at Playhead, Join Next, Reset Line,
+  Split Again, Delete Line and Add Line (Auto-Align in words); each marker has Jump and a
+  remove cross. Where a marker's name would meet the VAMP label over the waveform, it
+  drops under it. The glyphs are drawn in code, in the theme's button colours.
 - **Auto-align** (D-269) is a suggestion: each word starts on an onset inside the line
   (from 100 ms before its start), running to the next word's start. With more onsets than
   words it uses the first and the strongest rises of the rest; with fewer it falls back to
@@ -1526,6 +1568,122 @@ to the sound and writes what it hears. It runs **only when asked**, never on imp
   another copy of the app) isn't moved back. The window's own "N new" does the same.
   `status.quip_new` is `{count, badge, servers: [{server, count, checked (seconds
   ago), error}]}`.
+- **Hosted sets** (D-310 to D-319; docs/QUIPCLIPPER.md "Hosted sets"): sets a connected
+  QuipClipper keeps on its server, listed, opened, pulled and pushed only when asked.
+  - **The link.** A set opened from one, or uploaded as one, keeps `hosted: {server, id,
+    revision, synced}` in `Library.json`: the server's address (never a token), the hosted
+    set's id, the revision last pulled or pushed, and the set's content digest then. It
+    is never written into a set file; a duplicated, exported or imported set has none.
+    Undo, redo and a rolled-back script leave every set's link as it is now (D-317), and
+    `quip.sets.unlink` is not an undo step.
+  - **Has it changed?** The digest is the SHA-256 of the manifest `set.export` writes for
+    the set alone, its clips and pictures named `media/<sha256>.<ext>`, without the
+    writing app's name and without the theme in use (D-318). The same set gives the same
+    digest, an edit undone gives it back, and file hashes are kept by path, size and
+    modified time so a check doesn't read every clip again.
+  - **State** against the server's list (`GET /api/sets`, sent with its ETag): `in_step`,
+    `local_changes` (the digest differs), `server_newer` (the revision differs),
+    `both_changed`, `gone` (not in the list), and `not_opened` for a hosted set no local
+    set is linked to (`quip.sets.list`, `quip.sets.status`).
+  - **Open** (`quip.sets.open {id, server?, again?}`) reads the set, fetches each clip
+    and picture by its hash into a scratch pack folder (one the library already has is
+    copied; every download must hash to its name, or nothing is added), imports it after
+    the other sets, and links it. A set carrying a theme is fetched as the whole set file
+    (`/lsset`) and its theme installed, not put in use. A set opened already is selected
+    instead, and a second open of one still downloading is refused with code `busy`,
+    unless `again`.
+  - **Pull** (`quip.sets.pull {set?, discard?}`) puts the server's copy into the same set:
+    same id and place in the sidebar; a pulled tile whose clip and title match a local
+    tile keeps that tile's id, so bindings and action targets elsewhere still find it;
+    action targets into other sets are lost (`targets_lost`). One undo step. Refused for
+    a locked set, and with code `local_changes` when the set changed since its last pull
+    or push, unless `discard`; that is checked again when the download lands, so edits
+    made meanwhile aren't lost. In step already, nothing is fetched.
+  - **Tiles that can't come in** (D-321): when a tile of the server's copy can't be read
+    here, an open or pull changes nothing and fails with code `incomplete`, naming the
+    tiles, unless `partial`; then the rest comes in, `skipped` names what didn't, and the
+    set never reads as in step (its recorded digest is left empty). A push or upload with
+    tiles whose audio is missing here fails with code `missing_audio`, naming them, unless
+    `partial` sends the set without them (`left_out`).
+  - **Push** (`quip.sets.push {set?, overwrite?}`) first reads the hosted set (`GET
+    /api/sets/{id}`, D-337). A revision other than the link's is error `conflict` naming
+    both, before anything is exported or sent; `overwrite` pushes over the revision it
+    read. Then it sends the set in its hosted form (D-338): each clip and picture the
+    server's copy doesn't list (`POST …/media?ext=`, each checked against the name the
+    server gives it), then the manifest (`PUT …/manifest?base_revision=`), so a push that
+    only changed tiles' settings sends a few kilobytes. The whole set file goes instead
+    (`PUT ?base_revision=`) when a user theme is in use, since the theme travels only in
+    a set file, or when the server answers those endpoints 405, or 404 while the set is
+    still there (a 404 for a set that went is `gone`). Either set file is written on the
+    job thread after the server has answered, so a stale push writes none. A write refused as stale (409, someone pushed in between) is `conflict`
+    too; with `overwrite` the push reads and sends once more. The reply's revision and
+    the digest taken before sending become the link, and the local set doesn't change; a
+    failed clip upload leaves the link as it was. A set with nothing changed sends
+    nothing. The server's copy gets the name cut as QuipClipper cuts a set file's (80
+    characters); the local set keeps its own. A clip over 1 GB or a set over 8 GB,
+    counted over the whole set rather than what is new, is refused with code `too_big`
+    before anything is hashed or sent (upload too). The result says how it went (`mode` incremental or whole, `whole_because`,
+    `media_sent`, `media_held`, `bytes_sent`), and the status bar's percentage counts the
+    bytes really sent. Any warnings the server sends are passed on. A `confirmed: true`
+    (the window's first-send prompt) is kept when the push lands and only if some of the
+    set went to the server (D-340): a push refused as stale or gone at the ask keeps none. A success reply that can't
+    be read is taken as pushed, its revision read from the list.
+  - **Upload** (`quip.sets.upload {set?, name?, server?}`) sends the set as a new hosted
+    set (`POST /api/sets`), always as the whole set file (a new hosted set holds no media
+    to leave out, D-339), and links it, replacing any link it had.
+  - A hosted set gone from the server (404) is error `gone`; the link stays, and Upload
+    makes a new one. Scripts are never asked (D-314): the flags decide. `--safe` and the
+    MCP server without `--allow-destructive` refuse push, upload and pull with `discard`
+    (D-319), a `discard` given as anything but a plain false included (a script step's
+    reference resolves only later).
+  - **Jobs.** With a window, each transfer runs in the background and the command answers
+    `{job, op, set, name, running}` at once; the change lands when it's done (an open or
+    a pull as one undo step of its own, recorded only if it lands), and errors show as a
+    notice. Without a window
+    (the CLI with the app closed) a command waits for its transfer. `jobs` in
+    `quip.sets.list` and `quip.sets.status` lists the running transfers with their
+    progress and the last finished ones with their result or error. `quip.sets.list
+    {cached: true}` answers from the list last read without asking the server (code
+    `not_read` before it has been read, and after a push or upload to that server, which
+    forgets it); the states are worked out each time.
+  - **In the window** (D-323 to D-331): the QuipClipper window has Clips and Sets tabs
+    (`view.quip {tab: clips|sets}`). The Sets tab lists each hosted set's name, tiles,
+    size, when it changed (relative, from `updated`) and its state, with Open (Show for
+    one linked here, which selects it); a linked row's right-click has the set menu's
+    hosted items. The window reads the list off the ui thread: once when it opens (from
+    the server it browses, the first connected one until it has chosen), on Refresh, when
+    the Sets tab first shows a server (switching tabs doesn't ask again), and after a
+    transfer it started (once more after a read already under way, whose answer may be
+    from before the transfer). It works the states out again with `cached` when a list
+    comes in and after the library changes (at most every 2 s), the clips of linked sets
+    hashed off the ui thread first. It never asks on a timer or downloads by itself.
+  - **The set menu** has Push, Pull and Unlink for a linked set (Pull disabled when it's
+    locked or gone; Upload as New instead of Push when gone), Upload for one that isn't
+    linked (a submenu of servers when several are connected); all disabled while a
+    transfer for the set runs. A linked set's row in either theme carries a chain-link
+    mark (accent in Console when `server_newer`, `both_changed` or `gone`); hovering it
+    gives the link (server, revision, state), the row's hover text adds it, and its
+    screen-reader name ends "linked to QuipClipper".
+  - **Prompts** (GUI only, for transfers the window started; Cancel has the focus):
+    the first push or upload to a server says where the set and its audio go, and once
+    answered yes it's kept as `sets_confirmed` in that server's entry of
+    `quip-servers.json` (0600; `quip.list` shows it; forgotten by Disconnect, kept by a
+    new token; the push or upload sends `confirmed: true`, D-323, which is kept only once
+    the set is really sent, and stays a public parameter a script may give, D-332). A `conflict` offers
+    Keep Mine (`push {overwrite}`), Take Theirs (`pull {discard}`) and Keep Both
+    (`open {again}`, then `unlink` of this set once the copy lands; D-326). `local_changes`
+    offers Pull and Discard Mine and Keep Both, naming action targets into other sets the
+    pull loses. `incomplete` and `missing_audio` offer to go on with `partial` (not for an
+    upload): the command that failed is run again with its own flags and `partial`, and
+    once given, `partial` goes with Keep Mine and Pull and Discard Mine too. Keep Both
+    that meets `incomplete` offers it as well. A conflict's Take Theirs names the action
+    targets into other sets it loses. A prompt that comes while another is up waits its
+    turn. Each keeps the link the set had: answered after the set was removed, unlinked
+    or linked elsewhere, it does nothing and the notice says so. Undo after Keep Both
+    takes the copy away and leaves this set unlinked (D-317). Other errors are notices
+    worded for the window: the hints naming CLI flags become what to click.
+  - **The status bar** names a running transfer and its progress ("Downloading “Bridge”
+    45% (+1)"), after imports and exports and before transcription, in both themes.
 - **Opening links**: the macOS app registers the scheme in its `Info.plist` and takes
   links as `GURL` Apple Events, at start-up too; the Linux launcher entries carry
   `MimeType=x-scheme-handler/leadstinger;` and `Exec=leadstinger %u`, and
@@ -1546,8 +1704,12 @@ to the sound and writes what it hears. It runs **only when asked**, never on imp
   order is the point, and Enter plays it in order (D-192, D-197); a key set by hand still
   works there, and a set switched back to the grid gets its keys again. A key set by hand (the
   inspector's Hotkey, `tile.set hotkey`) overrides the automatic one and stays with the
-  pad wherever it moves; a pad whose slot would give it has no key, and a pad that had
-  it by hand goes back to its automatic key. Clear takes the key off (by hand: it stays
+  pad wherever it moves; a pad whose slot would give it takes the next free key in that
+  keyboard row instead (D-309): the keys to its right first, then the row from its start,
+  passing over hand-set keys and keys that are another pad's own slot's. Such a key is
+  still automatic, so it moves on when a new pad's slot claims it; when the row has no
+  free key the pad has none. A pad that had a key by hand, and lost it to another pad,
+  goes back to its automatic key. Clear takes the key off (by hand: it stays
   off), Automatic gives the pad its slot's key again, and Settings ▸ Hotkeys ▸ Reassign
   this set by row drops every hand-set key in the set (`set.reassignKeys`). With Option
   held, macOS types another character (⌥1 is ¡), so the key is read where it is on the
@@ -1568,8 +1730,31 @@ to the sound and writes what it hears. It runs **only when asked**, never on imp
 - Triggering is instant: audio is decoded into memory in the background as soon as a
   tile is added or the library loads.
 - Every tile can play at the same time as every other tile. Mixing happens in-process
-  through the platform audio API (CoreAudio on macOS; ALSA on Linux, which PipeWire and
-  PulseAudio serve).
+  through the platform audio API: CoreAudio on macOS; on Linux, PipeWire when its daemon
+  is running, else ALSA (which PulseAudio, and PipeWire's ALSA plugin, also serve).
+  `LEADSTINGER_AUDIO=alsa` keeps Linux on ALSA, and a build without the `pipewire`
+  feature (the AppImage, the release tarball) always uses ALSA. `device.list` and
+  `output.list` say which (`audio`). The microphone input always opens through ALSA on
+  Linux.
+- **PipeWire outputs** (D-347): the output pickers (Main, Outputs, Preview) and
+  `device.list` offer PipeWire's sinks (hardware outputs, Bluetooth, virtual null sinks)
+  by their readable names, as the desktop's sound settings show them; two sinks with the
+  same name are listed by their node names instead. A device name given to `device.set`,
+  `output.add` or `output.set` may also be a sink's node name. "System default" (or
+  `default`) is PipeWire's default sink and follows it when it changes. A stream plays in
+  the sink's own format and the graph's buffer size. A library saved while the app went
+  through ALSA keeps its device names: a name PipeWire doesn't know (`pipewire`, `pulse`,
+  `hw:CARD=…`) still opens through ALSA, and one that opens nowhere plays on Main, as any
+  missing output does. A saved sink name still finds its sink after an identical device
+  joins it (both are then listed by node name): the first sink with that name plays.
+- **Which audio system** (Linux, D-347): PipeWire whenever its socket is there, or once
+  the app has reached it in this run; this is asked again at every device lookup, so a
+  PipeWire that starts after the app (at login, or on a show box before its session
+  manager) is picked up by the next look for devices (every 3 seconds while an output
+  is closed, or Refresh list). With no PipeWire socket and none reached, ALSA. While
+  PipeWire is the audio system but can't be reached (its daemon restarting), its outputs
+  close and reopen on PipeWire when it is back, as for a device that went away; they
+  don't move to ALSA.
 - Fades are calculated per sample, so there's no zipper noise. Changing the volume while
   a tile plays is smoothed.
 - A peak limiter on the output keeps boosted tiles and many voices at once from

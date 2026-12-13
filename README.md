@@ -6,7 +6,7 @@ a cue list, for podcasts, streams, theatre and game nights. Everything it does c
 be scripted from the command line, so key binds, Stream Deck buttons and AI agents can
 drive it.
 
-![LeadStinger's Console theme: sets in a sidebar, a grid of clip tiles with their waveforms, three of them playing, a countdown and a stereo meter](docs/screenshots/console-grid.png)
+![LeadStinger's Console theme: sets in a sidebar, a grid of clip tiles with their waveforms, three of them playing, a countdown and a stereo meter, Fade All and Stop All at the top, and the inspector showing the intro's fade in, fade out and stop fade](docs/screenshots/console-grid.png)
 
 ![The Panel theme: the same board in a retro sci-fi control-panel look](docs/screenshots/panel-grid.png)
 
@@ -21,6 +21,19 @@ Originally made as a gift for Chris Fisher.
 
 ## Features
 
+- **Fades**: every tile has a fade in, a fade out at its end and a stop fade (how long
+  it takes to fade when you stop it), with a choice of fade shape. The inspector's
+  **Fade Out** key (a falling wedge) fades the selected tile, **Fade All** fades everything, and Stop All can fade too
+  (Settings ▸ Stop All fade).
+- **OSC, Stream Decks and Bitfocus Companion**: turn on OSC (Settings, or
+  `leadstinger-cli osc.enable`) and a Stream Deck run by
+  [Companion](https://bitfocus.io/companion), TouchOSC or Open Stage Control fires
+  tiles, jumps between sets and runs GO, Stop All, master and talk-over, on this machine
+  or from another one on your network. Keys show what's happening: each tile's title,
+  colour, playing state and countdown, the set that's up, and a big countdown. A
+  ready-made Companion page is in [`examples/companion/`](examples/companion/), and
+  [Moving a show from Farrago](docs/RECIPES.md#moving-a-show-from-farrago) takes a
+  show of many boards and several Stream Decks across, with a ten-minute test.
 - **Sets**: named boards in a sidebar. Sounds keep playing when you switch sets.
 - **Find**: a search box at the top of the window finds tiles in every set by title,
   file name, notes or subtitles, every word in any order, ignoring case and accents. The
@@ -167,7 +180,7 @@ setting. `leadstinger-cli transcribe.engines` says whether it's ready and, if no
 
 You need a Rust toolchain (1.95 or newer), a C++ compiler and libclang (the pitch shifter
 is C++, bound with bindgen). On Linux you also need the development packages for ALSA,
-xkbcommon, Wayland, X11 (Xcursor, Xi, Xrandr), OpenGL and GTK 3, plus `pkg-config`. With Nix, `nix develop` gives you all of it:
+PipeWire (`libpipewire-0.3`; or build with `--no-default-features` for ALSA only), xkbcommon, Wayland, X11 (Xcursor, Xi, Xrandr), OpenGL and GTK 3, plus `pkg-config`. With Nix, `nix develop` gives you all of it:
 
 ```bash
 nix develop -c cargo run --release
@@ -339,8 +352,14 @@ shouldn't delete anything.
 
 ## Linux notes
 
-On Linux, audio goes through ALSA, so it works with PipeWire (`pipewire-alsa`) and
-PulseAudio. Both X11 and Wayland are supported.
+On Linux, the Nix package and builds from source play straight to PipeWire when it is
+running: Settings lists its sinks (speakers, headphones, Bluetooth, virtual sinks) by
+name for Main, each Output and Preview. Without PipeWire they go through ALSA, so
+PulseAudio works too, and `LEADSTINGER_AUDIO=alsa` keeps them on ALSA anyway. Output names
+saved from an ALSA device still work. The AppImage and the tarball are built without
+PipeWire (so they start where libpipewire isn't installed) and always use ALSA, which
+PipeWire and PulseAudio serve through their plugins. The microphone input always uses
+ALSA. Both X11 and Wayland are supported.
 
 ### MIDI controllers
 

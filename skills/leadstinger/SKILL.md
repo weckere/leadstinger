@@ -41,8 +41,8 @@ real library to "test"; use `--data-dir /tmp/somewhere` (or `LEADSTINGER_DATA_DI
 ## Naming tiles and sets
 
 A tile can be named by its id, its title (case-insensitive; the current set is searched
-first), `Set Name/Tile Title`, `key:q` or `key:alt+1` (the hotkey in the current set) or `#3` (the third
-tile in the current set). Sets: id, name or `#2`. If a name matches several, the command
+first), `Set Name/Tile Title`, `key:q` or `key:alt+1` (the hotkey in the current set), `#3` (the third
+tile in the current set) or `Set Name/#3` (the third tile in that set). Sets: id, name or `#2`. If a name matches several, the command
 **fails with exit 4 and lists the candidates**. Pick one and retry with `Set/Title`, `#N` or
 the id; never guess.
 
@@ -130,6 +130,10 @@ with leadstinger.connect() as ls:          # the app, else the library; safe=Tru
             b.tile.set(t["id"], title=t["title"].strip())
 ```
 
+Inside a batch each command returns a step reference, not a result: pass it to a later
+command in the same batch and it stands for that step's new id (`show = b.set.create("Encore")`,
+then `b.tile.add([...], set=show)`); `ref.field("added.0")` reaches any other field. In a
+JSONL script the same is `{"$step": n}` or `{"$step": n, "get": "added.0"}`.
 A failing command raises `leadstinger.Error` with `code`, `message` and `candidates`.
 
 ## Exit codes

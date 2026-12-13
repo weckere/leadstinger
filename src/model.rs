@@ -914,6 +914,24 @@ pub struct SoundSet {
     /// Locked: nothing in the set can be changed (its tiles, their order, its own
     /// settings) until it's unlocked; its tiles still play (`set.lock`, M22).
     pub locked: bool,
+    /// The QuipClipper hosted set this one was opened from or uploaded as (D-310): never
+    /// written into a set file, and a copy is unlinked. Undo leaves it as it is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hosted: Option<Hosted>,
+}
+
+/// Where a local set's server copy is and how they stood at the last pull or push
+/// (src/quip/sets.rs, D-310).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Hosted {
+    /// The server's normalised URL, as `quip-servers.json` keys it. Never a token.
+    pub server: String,
+    /// The hosted set's id (16 lower-case hex).
+    pub id: String,
+    /// The server revision last pulled or pushed.
+    pub revision: u64,
+    /// The set's content digest at that moment (D-311).
+    pub synced: String,
 }
 
 impl Default for SoundSet {
@@ -930,6 +948,7 @@ impl Default for SoundSet {
             tiles: Vec::new(),
             notes: String::new(),
             locked: false,
+            hosted: None,
         }
     }
 }
@@ -956,6 +975,7 @@ impl SoundSet {
             id: Uuid::new_v4(),
             name: format!("{} copy", self.name),
             locked: false,
+            hosted: None,
             tiles: self.tiles.iter().map(|t| Tile { id: Uuid::new_v4(), ..t.clone() }).collect(),
             ..self.clone()
         }

@@ -37,7 +37,7 @@ maintainer's own machines and a private gift edition are left out or reworded.
 | M20 | Accessibility and hover text | in_progress (95%) | Items 1-7 on main (1d37a06, 6a09fff, f393714), plus the VoiceOver walk-through's fixes (fc9d685) and the microphone fix (5f6b530: cpal 0.18.2, so launching no longer asks for the mic; the mic opens off the controller lock): the egui_kittest harness over the AccessKit tree, hover text through theme::hint, screen-reader roles and live labels, keyboard-only use, zoom and high contrast, announcements in a live region with optional spoken cue names (D-092/D-093), and Accessibility docs. Left: Orca and a short VoiceOver listen by the maintainer (t-m20-verify). |
 | M21 | QuipClipper clips browser | done | Done 2026-10-21 (main 48d079b, D-098): a QuipClipper window browses a connected server's clips library with folders, search, kind filters and newest first; previews in memory; adds clips to the current set as FLAC, trimmed to the line and titled with it; imports set files; shows how many clips are new; and works from the keyboard and with screen readers. CLI parity: quip.browse, quip.search, quip.new, quip.add, quip.preview. Built on QuipClipper's clips library API (contract quipclipper.clips/1). Not in 0.3.0. |
 | M22 | Board redesign: slot grid with live drag preview, modeless editing, pad options | done | Design complete and approved by the maintainer in answers (side-session notes board-redesign-design.md, sections 4-6). Slot grid with blank slots, rows filling the board, live drag preview dropping into gaps (rows widen), phantom rows; Finder files insert like pads (no drop-to-replace); pads without a title bar, titles up to 4 lines, option badges, solo border; options Loop/Solo/Pausable/One-shot/Hold/Disabled (One-shot replaces Always Restart, exclusive with Pausable; Hold+Pausable resumes, Hold+One-shot restarts); modeless: click selects, double-click plays (double-click-and-hold for Hold), inspector edits, bottom bar Sidebar/Add Sound/Grid/List/Inspector (Panel: pills on its bottom frame), per-set lock covering set settings, set settings in the inspector. Library v4 migration. Three build steps, after the weekly reset (Oct 28) or on the maintainer's go. |
-| M23 | iPadOS port | in_progress (75%) | LeadStinger on iPadOS: feasibility spike, then an Xcode-buildable app in the iPad simulator |
+| M23 | iPadOS port | in_progress (80%) | LeadStinger on iPadOS: feasibility spike, then an Xcode-buildable app in the iPad simulator |
 
 ## Decisions
 
@@ -2347,16 +2347,328 @@ Each decision with its reasoning and the alternatives that were turned down.
 
 **Alternatives:** (left out of the public snapshot)
 
-19 decisions about private infrastructure and the gift edition are left out of the public snapshot: D-013, D-015, D-023, D-030, D-031, D-033, D-036, D-037, D-038, D-130, D-137, D-138, D-139, D-162, D-174, D-186, D-242, D-244, D-305.
+### D-308: The agent-access framework (one command registry behind the UI, CLI, control channel, scripts, a generated client and a thin MCP gateway; code first) is a standard for all of the maintainer's apps, where it applies: ~/nix/docs/app-agent-access.md, rule in ~/nix/.claude/AGENTS.md (aed39b43). LeadStinger is the reference implementation.
+
+*2026-11-22*
+
+**Why:** The maintainer, 2026-11-22: 'I want this kind of framework to be standard with all of my app development when applicable.'
+
+**Alternatives:** Keep it a LeadStinger choice only; adopt per project as each asks.
+
+### D-309: A pad whose slot's key is hand-set on another pad takes the next free key in that keyboard row (keys to its right first, then the row from its start, same Option state), never a key that is another pad's own slot's; none only when the row has no free key. The key stays automatic, so it moves on when a new pad's slot claims it. Changes D-188's 'a pad whose slot would give it has no key'.
+
+*2026-11-26*
+
+**Why:** The maintainer, 2026-11-26: a clip added to a set whose pads carry hand-set mnemonic letters had no key, because its slot's key was one of those letters; asked 'next free key in its row instead of none?' he answered 'Yes, next free key'. Staying in the keyboard row keeps the key near the pad's place; passing over other pads' slot keys keeps every pad that can have its slot's key on it.
+
+**Alternatives:** No key (D-188 as built); the first free key anywhere on the keyboard; rightwards only with no wrap (a pad at a row's end would still get none)
+
+### D-310: Hosted sets: a local set remembers its server copy as SoundSet.hosted {server, id, revision, synced} in Library.json; never a token, and never written into a .lsset (an exported or duplicated set is unlinked)
+
+*2026-12-11*
+
+**Why:** The maintainer asked for explicit pull and push with a revision check, so the local set must know which hosted set and revision it came from. Library.json already holds per-set state; tokens stay in quip-servers.json as the QuipClipper safety rules say. A set file is shared with other people, who should not inherit a link to the maintainer's server
+
+**Alternatives:** A side file keyed by set id (one more file to keep in step); the link inside the .lsset (leaks a server address into shared files)
+
+### D-311: Hosted sets: 'has the local set changed' is a digest (SHA-256 of the set's export manifest with media named by content hash) kept at each pull and push and compared on demand; file hashes cached by path, size and mtime
+
+*2026-12-11*
+
+**Why:** The app has no per-set dirty flag, and one would have to be set at every edit path, undo included. A digest of the form the server stores is right by construction and also survives an undo back to the pulled state
+
+**Alternatives:** A dirty flag set by every mutating command (easy to miss one); comparing modified times (wrong after undo)
+
+### D-312: Hosted sets: open and pull read the manifest and fetch media by content hash into a pack folder for the existing set import, copying media the library already has; a set with a theme uses the /lsset download; push and upload send one whole exported .lsset (PUT/POST). Incremental push (POST media + PUT manifest) is a later lane
+
+*2026-12-11*
+
+**Why:** Pull by hash downloads only what changed and reuses the import code; the theme travels only in the download. Whole-file push reuses set.export, is swapped in atomically on the server, carries the theme, and is the round trip quipclipper-main already verified
+
+**Alternatives:** Always the /lsset download (re-downloads every clip on each pull); incremental push first (more new code before anything works)
+
+### D-313: Hosted sets: pull replaces the tiles of the same local set (same set id and place; a tile matching by clip hash and title keeps its id; one undo step; refused on a locked set); a push never changes the local set
+
+*2026-12-11*
+
+**Why:** Other sets' action tiles, set windows and bindings point at set and tile ids, so a pull that made a new set would break them
+
+**Alternatives:** Pull as a new set and delete the old one (breaks targets and windows)
+
+### D-314: Hosted sets: scripts are never asked. quip.sets.push answers a 409 with error 'conflict' (both revisions) unless overwrite is given; quip.sets.pull refuses with 'local_changes' unless discard is given. Only the GUI prompts (Keep mine / Take theirs / Keep both / Cancel, Cancel focused)
+
+*2026-12-11*
+
+**Why:** Same rule as quip.import without ask: a command must be safe to run unattended, and the flag makes the choice explicit and visible in a batch dry run. Cancel focused follows the connect prompt, so Space or Enter for the board can't overwrite anything
+
+**Alternatives:** A prompt from the control channel (blocks scripts); last-writer-wins (what the maintainer asked not to have)
+
+### D-315: Hosted sets: action-tile targets into other sets stay in the local set after a push (the server drops them and its warning is shown); pairing still asks for no scopes (full access); v1 has no command that deletes a hosted set on the server (asked of the maintainer)
+
+*2026-12-11*
+
+**Why:** A hosted set holds one set by QuipClipper's contract. Keeping local targets loses nothing locally. A scope-less pairing already may call the sets API, so existing connections keep working. Deleting on the server is destructive and QuipClipper's page already does it
+
+**Alternatives:** Strip targets locally on push (loses work); re-pair with sets.read/sets.write (every existing connection would need Allow again)
+
+### D-317: Hosted sets: undo and redo (and a rolled-back batch) leave every set's QuipClipper link (SoundSet.hosted) as it is now; quip.sets.unlink is not an undo step
+
+*2026-12-11*
+
+**Why:** The link records where the server copy stands, which undo can't take back. If undo restored an old revision, the next push would hit a false 409; after undoing a pull the set rightly shows local changes against the server
+
+**Alternatives:** Links in undo snapshots like any set field (false conflicts after undoing past a push); special-casing pull steps (more code, same result for users)
+
+### D-318: Hosted sets: the content digest (D-311) leaves out the manifest's app field and the theme in use; it covers the set's name, settings, tiles and their media by SHA-256
+
+*2026-12-11*
+
+**Why:** app changes with every release and the theme is a library setting, not a set edit: either would mark every linked set changed. A push still carries the theme in use, as set.export does
+
+**Alternatives:** Digest the exact exported file (every app update or theme switch says every set has changes)
+
+### D-319: Hosted sets: quip.sets.list and quip.sets.status both read GET /api/sets with its ETag (status finds its set there; missing means gone); push with no local changes sends nothing; push overwrite re-sends once with the revision the 409 reply names; quip.sets.push, upload and pull with discard are refused by --safe and by the MCP server without --allow-destructive
+
+*2026-12-11*
+
+**Why:** One cached list answers every state question with a 304 most of the time; an unchanged set has nothing to send; the 409 body already carries the server revision, so overwrite needs no extra read; writes to the server and discarding local work are the hosted-sets equivalents of destructive commands
+
+**Alternatives:** GET /api/sets/{id} per status (downloads the manifest each time); always PUT (a needless new revision); a separate GET before the overwrite PUT (one more round trip, same race)
+
+### D-321: Hosted sets: open and pull refuse with code incomplete (naming the tiles, nothing changed) when a tile of the server's copy can't come in, unless partial; with partial the set's synced digest is left empty so it never reads as in step. Push and upload refuse with code missing_audio (naming the tiles) when tiles have no audio locally, unless partial
+
+*2026-12-11*
+
+**Why:** A set that silently lost tiles on the way in, recorded as in step, would delete them on the server at the next push. Refusing by default keeps both copies whole; partial makes losing tiles an explicit choice, and the empty digest keeps the set honest about differing from the server
+
+**Alternatives:** Keep the server's manifest digest as synced (not comparable with the local export form); import what can be read and only warn (the next push deletes the rest)
+
+### D-323: Hosted sets UI: the first-send prompt's 'asked before' flag is sets_confirmed in the server's entry of quip-servers.json (0600), set by push/upload {confirmed: true}, shown by quip.list, kept by a new token, forgotten by Disconnect
+
+*2026-12-11*
+
+**Why:** It belongs with the connection, never in Library.json or a .lsset; the file is already private and written atomically at 0600, so nothing about the token's secrecy changes; a disconnect-reconnect asks again
+
+**Alternatives:** Library.json setting keyed by URL (leaks into backups, outlives the connection); a separate quip.sets.confirm command (one more command for one flag); app memory only (asks every launch)
+
+### D-324: Hosted sets UI: a linked set's setlist row gets a chain-link mark (both themes, accent in Console when server_newer/both_changed/gone); hovering the mark gives the link text, the row's tip and screen-reader name add it
+
+*2026-12-11*
+
+**Why:** A mark beside the existing lock and window marks reads at a glance; a separate hover widget on top of the row would fight the row's own hover and clicks, so the row picks the tip by pointer position
+
+**Alternatives:** A coloured dot; a separate egui widget for the mark
+
+### D-325: Hosted sets UI: the QuipClipper window gets Clips and Sets tabs; view.quip takes tab: clips|sets (folder, query and new imply clips)
+
+*2026-12-11*
+
+**Why:** The window is 480 px wide, too narrow for two lists side by side; a tab keeps the clips browser unchanged and gives scripts and screenshots a way in
+
+**Alternatives:** Two panes side by side; a separate Hosted Sets window
+
+### D-326: Hosted sets UI, plan question 2 (Keep Both) built as planned: theirs opens as a second local set (quip.sets.open {again}) and mine is unlinked only once that open lands; the same in the pull-over-changes prompt
+
+*2026-12-11*
+
+**Why:** Unlinking first would leave mine unlinked if the open failed; mine is not uploaded as a new hosted set until the maintainer answers question 2
+
+**Alternatives:** Also upload mine as a new hosted set; unlink before opening
+
+### D-327: Hosted sets UI, plan question 1 built as planned: no delete or rename of a hosted set from LeadStinger; a local rename reaches the server with the next push
+
+*2026-12-11*
+
+**Why:** The maintainer's open question; the plan says left out until he answers
+
+**Alternatives:** quip.sets.delete / rename commands and menu items
+
+### D-328: Hosted sets UI, plan question 3 built as planned: the window reads GET /api/sets (with its ETag) off the ui thread when it opens, on Refresh, when the Sets tab first shows a server and after a transfer the window started; never on a timer, never a download. States are recomputed every 2 s from that list via a new quip.sets.list {cached: true}
+
+*2026-12-11*
+
+**Why:** quip.sets.list does its request on the calling thread, which would freeze the window on a slow or dead server; cached keeps the state logic in the core and the UI on the registry, and local edits still show within 2 s
+
+**Alternatives:** Polling the server; running quip.sets.list on the ui thread; a list job in the core's Jobs (would show as a transfer in the status bar)
+
+### D-329: Hosted sets UI: the window prompts only for transfers it started itself (job ids it keeps); a transfer started by the CLI against the running app only gets its error notice
+
+*2026-12-11*
+
+**Why:** D-314: scripts are never asked; a prompt popping up for someone else's script would be surprising and could be answered by accident
+
+**Alternatives:** Prompt for every finished job with a conflict
+
+### D-330: Hosted sets UI: incomplete and missing_audio from the window's own pull, push or open offer a fourth prompt (go on with partial / Cancel); not for upload. Other errors are notices reworded for the window (CLI flag hints become what to click)
+
+*2026-12-11*
+
+**Why:** The core's messages name CLI flags (partial, discard, overwrite, quip.sets.*) that a window user can't type; without the prompt the GUI had no way past missing audio
+
+**Alternatives:** Notice only; let the core message through unchanged
+
+### D-331: Hosted sets UI: the status bar names a running transfer and its progress, with no Cancel button (no quip.sets.cancel command yet)
+
+*2026-12-11*
+
+**Why:** A push or upload can't be stopped halfway with the current send_file, and adding a cancel command was out of this lane's scope; filed as a follow-up
+
+**Alternatives:** Add quip.sets.cancel now (downloads only)
+
+### D-332: quip.sets.push/upload confirmed stays a public parameter, kept only once the set is really sent (not when busy, nothing to push, or refused for missing audio)
+
+*2026-12-11*
+
+**Why:** Scripts and the CLI may confirm a server as the window's first-send prompt does; recording it before anything is sent made a cancelled or empty send count as consent
+
+**Alternatives:** window-only private flag; record at command start (old)
+
+### D-333: D-333: OSC set keys for a show of many sets: /ls/set takes a name, #N or a number (a position; 0, a key's release, does nothing), /ls/set/next|prev act on the press, /ls/set/S/tile/N/trigger plays a set's slot without changing the current set; tile references take Set/#N and #S/#N everywhere (a tile titled '#N' still wins); feedback adds /ls/set/position, /ls/sets and /ls/set/S/name for every set
+
+*2026-12-11*
+
+**Why:** Running a simulated Companion page against a 40-set library showed Companion could only jump sets through /ls/cmd set.select with a JSON string, could not play a set's slot by position, and had no feedback to label or light set keys. Plain one-argument addresses suit the generic OSC module's int/string actions; positions match how Stream Deck pages are laid out.
+
+**Alternatives:** Leave /ls/cmd set.select as the only route (awkward two-string action in Companion); per-set tile feedback for every set (thousands of messages per resync at 40x24); a separate set-keys binding per set (40 bindings to make by hand)
+
+### D-334: D-334: the README's first screenshot (console-grid) keeps the inspector open on the intro tile with fades set (a new LEADSTINGER_SCRIPT step fades:N), so the first image shows Fade in / Fade out / Stop fade, Fade Out and Fade All; OSC/Companion is carried by the caption and the first feature bullets, since nothing on the board shows OSC
+
+*2026-12-11*
+
+**Why:** Podcast feedback missed both features; the first image should show what it can. A Settings window over the board covered the tiles and still hid the OSC row (it scrolls), so it showed neither.
+
+**Alternatives:** Settings open in the shot (tried: covers the board, OSC row off-screen); a composite image (not a real screenshot); a status-bar OSC indicator (a UI feature of its own: carded)
+
+### D-335: D-335: examples/companion gets a second page, leadstinger-sets.companionconfig (24 set keys labelled from /ls/set/S/name and lit on /ls/set/position, prev/next, current set, GO, Stop All, countdown, Sync), generated by make-layouts.py; scripts/osc-show-check.py (Companion stand-in, also --layout to play a page export) and scripts/make-the reference app-show.py (synthetic the reference app-style show) are kept in the repo
+
+*2026-12-11*
+
+**Why:** A show of ~40 boards needs keys that choose the board; the tile page alone follows the current set. The two scripts let anyone without Companion or the reference app repeat the check at full size; Companion itself was not available to import the new page.
+
+**Alternatives:** Put set keys on the tile page (no room on an XL with 24 tiles); describe set keys in prose only; keep the scripts in scratch
+
+### D-336: D-336: Set/#N is the last thing resolve_tile tries (after the plain title search), an ambiguous set name in it reports ambiguous with candidates, and /ls/set/S/tile/N/trigger names the set by id
+
+*2026-12-12*
+
+**Why:** Review of db00918: trying Set/#N before titles took over a tile really titled 'News/#2', swallowed an ambiguous set name as not_found, and let a set called '#2' stand in for set 2 on the OSC slot address. Last-resort order keeps every reference that worked before working the same.
+
+**Alternatives:** Keep Set/#N before the title search and document the clash; refuse titles that look like Set/#N
+
+### D-337: quip.sets.push asks before sending: it reads GET /api/sets/{id} first and refuses a revision other than the link's with code conflict before anything is exported or sent; overwrite pushes over the revision it read; a 409 on the write itself is still conflict, and with overwrite the push reads and sends once more (one retry).
+
+*2026-12-12*
+
+**Why:** The real-server check (2026-12-12) showed a 150 MB push taking 23 s only to get a 409, because the server reads the whole body first. GET /api/sets/{id} also returns the media list the incremental push needs, so one request answers both.
+
+**Alternatives:** GET /api/sets (the ETag-cached list): cheaper when unchanged but lacks the media list; HEAD/ETag on the set: not in the API; keep relying on the 409 alone.
+
+### D-338: quip.sets.push sends the set in its hosted form: only clips and pictures absent from the hosted set's media list (POST …/media?ext=, reply name checked) and then PUT …/manifest?base_revision=. The whole set file goes instead when a user theme is in use (the theme travels only in a set file), or when the server answers those endpoints 405, or 404 while GET still finds the set (a 404 for a vanished set is gone). The fallback set file is written off the ui thread from the same form, entries named media/<sha>.<ext>.
+
+*2026-12-12*
+
+**Why:** Most pushes change settings, not audio; media are content-addressed per hosted set, so the server's media list says exactly what it holds. The manifest is the digest's own (app kept), so synced stays exact. setfile::write was split out of export so the fallback needs no Store. Falling back only on 404/405 keeps real errors (500, 413, 422) visible.
+
+**Alternatives:** Always whole file (status quo); incremental with the theme dropped (would lose the theme from the server's copy); falling back on any error (hides real failures); checking server version first (no version endpoint for this).
+
+### D-339: quip.sets.upload stays on the whole-file path (POST /api/sets).
+
+*2026-12-12*
+
+**Why:** The API could make a new set incrementally (POST /api/sets/new, media, manifest), but a new hosted set holds no media, so nothing would be saved, and a failure halfway would leave an empty set on the server. Upload now reports byte progress like push.
+
+**Alternatives:** POST /api/sets/new + media + manifest, deleting the empty set on failure.
+
+### D-340: A push's or upload's confirmed: true (the window's first-send prompt, D-323) is recorded when the transfer lands, and only if some of the set went to the server (push: bytes_sent > 0, i.e. A clip, the manifest or the set file was sent, even if a 409 followed; upload: the server kept it). A push refused as stale or gone at the ask records nothing.
+
+*2026-12-12*
+
+**Why:** The registry text, docs/CLI.md and the Python client already promised 'kept only once the set is really sent'; with ask-first, the old record-before-the-job let an early conflict confirm a server nothing went to. The coordinator's review asked for code and docs to agree.
+
+**Alternatives:** Keep recording before the job and change the three texts; record only on a successful push (a 409 after the audio went would ask again for a server that already has it).
+
+### D-341: Inspector layout follows the reference app's order and grouping where LeadStinger has the same control (the maintainer, 2026-12-12): Name with the key on the first row; Emoji, Picture (icon) and Colour on the second; the waveform; a transport row of To start, Preview/Stop (the big accent key, now a play/stop glyph) and Fade Out as icons; position, Edit (an accent key in words, pressed while the editor is open) and length; a rule; the pad options as one row of six icon toggles (Loop, Solo, Pausable, One-shot, Hold, Disabled) with no captions; the volume as speaker + slider with no 'Volume' word; a rule; the tabs; the footer on one row: Replace Audio… (words), Record and Remove as icons. Options and volume stay above the tabs.
+
+*2026-12-12*
+
+**Why:** The maintainer asked for an inspector much more like the reference app's with icon buttons and hover text. The reference app groups name/emoji/colour, then the waveform, a three-icon transport and an Edit pill, then the options as light icons and a speaker+slider. Keeping options and volume above the tabs keeps them visible on every tab (the reference app hides them inside its Playback tab), so no behaviour is lost. One row of six icon toggles saves about 60 px over the old 3x2 grid of captioned buttons.
+
+**Alternatives:** Keep captions under the option icons as the reference app does (rejected: the maintainer asked for icons with hover text instead of letters; the names stay as accessibility names and hover text); move options and volume into the Play tab as the reference app does (rejected: hides them on Sound/Cue/Control); leave the layout and only swap glyphs (rejected: the maintainer asked for it to look much more like the reference app)
+
+### D-342: Inspector/editor icon set: our own drawings, painted with egui shapes in src/app/icons.rs (new glyphs: Close, Picture, ToStart, Play, FadeOut, Record, Trash, Jump, ZoomIn, ZoomOut, ZoomFit, ZoomTrim, ZoomSelection, plus the existing Reset, Stop and the pad-option, grid and list icons). Words kept where an icon would be a guess or the word is the control's point: the tabs, Edit, Replace Audio…, Normalise, Automatic, MIDI…, Key…, Cancel, Unlock, Snap, Reset Trim, Close Editor, the set lock and the action tile's Disabled. Every icon keeps the accessible name its words had, hover text says what it does, and a toggled icon shows a bar under its glyph as well as the accent fill.
+
+*2026-12-12*
+
+**Why:** The existing icons (D-145, D-276) are drawn with the painter so they follow each theme's ink, its high-contrast tokens and the zoom with no font or image assets; new ones in the same style match them. CADCraft's icons are MIT/Apache-2.0 and could be adapted, but they are CAD tool glyphs on a different grid and colour scheme, so none fitted; nothing came from the reference app. Keeping the old names as accessibility names keeps VoiceOver and the a11y tests naming the same controls.
+
+**Alternatives:** Adapt CADCraft's icons with credit (rejected: CAD glyphs, nothing matching a soundboard's transport); SVG/PNG icon assets (rejected: would need per-theme tinting and scaling, which the painter gives free); icons for Normalise, Automatic, MIDI…/Key… learn (rejected: abstract, an icon would be a guess)
+
+### D-343: The waveform editor follows the reference editor's arrangement: a captioned, grouped icon toolbar (zoom | at cursor | with selection | Snap toggle), a centred transport under the waveform as the primary Preview (the inspector's Preview goes plain while the editor is open), and the exact times in columns packed by width. Disabled icons are the enabled ink at 40% alpha.
+
+*2026-12-12*
+
+**Why:** The maintainer asked for the editor to look closer to the reference (coordinator batch E1-E9, 2026-12-12); one primary Preview avoids two accent buttons playing the same thing; packing columns by width fits 1500x900 without scrolling and still works at 720 px; a different disabled colour made glyphs look like other shapes.
+
+**Alternatives:** Keep words for Snap/Close Editor; markers always in a 4th column (doesn't fit beside an open inspector at 1500); hide the inspector's Preview while the editor is open
+
+### D-344: Trial: small captions under the inspector's six pad-option icons and under the editor's toolbar icons. One helper (icons::with_caption) draws them; the option keys show full names where all fit, else short words (Pause, 1-shot, Off), else none rather than clipped.
+
+*2026-12-12*
+
+**Why:** The maintainer: "Let's try both with captions" (2026-12-12), to look closer to the reference app; kept as one helper so it is easy to reverse.
+
+**Alternatives:** Icons with hover text only; captions only in the editor
+
+### D-345: Native PipeWire support is built now: the maintainer, 2026-12-12: 'Is pipewire support in yet? Linux is my highest priority target for leadstinger. I'd love to have that built by tomorrow morning.' PipeWire sinks (t-lup-pipewire-sinks) move ahead of the order in D-316, and D-102 (cpal's pipewire feature off) is reopened by the lane.
+
+*2026-12-13*
+
+**Why:** Linux is the maintainer's highest-priority target; today LeadStinger reaches PipeWire only through the ALSA plugin, so sinks are not offered by name (D-046).
+
+**Alternatives:** Keep D-316's order (show setup guide first); keep routing in the user's patchbay.
+
+### D-346: The captions under the inspector's pad options and the editor toolbar stay (the trial is over), and the Disabled pad option keeps the caption 'Off'. The maintainer, 2026-12-13: 'Keep the captions, and "Off" is fine'.
+
+*2026-12-13*
+
+**Why:** The maintainer looked at the build of 6abfbf4 and chose them.
+
+**Alternatives:** Icons with hover text only; another word for Disabled.
+
+### D-347: Linux outputs go through cpal 0.18.2's native PipeWire host when a PipeWire daemon is reachable (its socket exists and the host connects), else ALSA exactly as before; LEADSTINGER_AUDIO=alsa forces ALSA. Built behind a default-on cargo feature 'pipewire' (= cpal/pipewire), so --no-default-features still builds ALSA-only. Outputs are PipeWire sinks (Audio/Sink and Audio/Duplex nodes; other apps' streams and cpal's synthetic default nodes are left out), named by their readable node.description (node.name when two share one); a saved name matches a sink's description, then its node.name; 'default' is PipeWire's default sink (follows it). A saved name PipeWire doesn't know (an ALSA PCM id from an older library: pipewire, pulse, hw:CARD=..) still opens through ALSA, so old routes keep playing and a missing one still falls back to Main (D-046/D-122). On PipeWire a stream takes the sink's own format (F32, graph rate, its channel count) and the graph's quantum (BufferSize::Default) instead of D-100's ALSA 100 ms buffer. The microphone input stays on ALSA (saved input names unchanged). Supersedes D-102 (pipewire feature now on) and D-046's Linux sentence (sinks are addressed by name).
+
+*2026-12-13*
+
+**Why:** The maintainer asked for native PipeWire sinks by name (2026-12-12). cpal 0.18.2 fixed the PipeWire host's known bugs (start before play(), rerouting, RT promotion blocking, 24-bit mapping) and targets a chosen sink with target.object, so per-tile sinks need no ALSA config. Naming sinks through pipewire-alsa node targets would need an asound.conf PCM per sink and gives no readable list. Choosing the host ourselves instead of cpal::default_host keeps the input and any non-PipeWire machine exactly on ALSA, and the ALSA fallback for unknown names means no saved route is silently lost. Descriptions are what pavucontrol and the desktop show; node.name stays accepted for scripts. The graph quantum avoids forcing a 100 ms latency on every other app in the graph (node.latency is graph-wide).
+
+**Alternatives:** pipewire-alsa node targets via ALSA PCMs (no readable list, config per sink); cpal::default_host (PipeWire > ALSA, but would also move the input and drop old names); storing node.name (stable but unreadable in pickers); migrating saved ALSA names to sinks (no reliable card-to-node mapping through cpal)
+
+### D-348: Native PipeWire (D-347) is in the Nix package, the dev shell and source builds only; the AppImage (mkPackage pipewire = false) and the GitHub release tarball (cargo --no-default-features) stay ALSA-only, reaching PipeWire through its pulse/ALSA plugins as before. CI's Ubuntu job installs libpipewire-0.3-dev.
+
+*2026-12-13*
+
+**Why:** libpipewire's Nix closure adds about 140 MB over what the AppImage carries (ffmpeg-headless-lib, libcamera, GStreamer, BlueZ, roc), and even a pipewire override with every optional support off is 545 MiB, which would undo D-138/D-139's AppImage diet and bring back the ffmpeg D-068 keeps out. The tarball links the system's libraries: linking libpipewire would make it fail to start where libpipewire isn't installed, and Ubuntu 22.04 (the tarball's glibc floor) ships 0.3.48, older than the 0.3.53 API cpal's pipewire crate uses.
+
+**Alternatives:** bundle only libpipewire-0.3.so + libspa-support + client.conf into the AppImage (a copy-and-patchelf derivation like alsaPulse; doable, not tonight); dlopen libpipewire (cpal's sys crate links it); ship PipeWire everywhere and accept the size
+
+### D-349: Amends D-347 (review 1): whether outputs use PipeWire is asked at every device lookup, not once: PipeWire while its socket exists (PIPEWIRE_REMOTE / PIPEWIRE_RUNTIME_DIR / XDG_RUNTIME_DIR, as libpipewire looks) or once it has been reached in this run; only the build and LEADSTINGER_AUDIO=alsa are fixed. While PipeWire is the audio system but its host can't connect (no nodes yet, daemon restarting), no output opens, not even ALSA's default: outputs close and the D-122 poll reopens them on PipeWire. Each engine pass (configure, reopen_closed, check_streams) builds one Lookup: one PipeWire connection per pass. A saved description also matches the first sink with that description after an identical device makes both list by node.name.
+
+*2026-12-13*
+
+**Why:** A first lookup during login or before WirePlumber made its sinks cached ALSA for the whole run, so outputs saved under sink names played on Main at random per boot. Falling back to ALSA default while PipeWire was down left Main on ALSA (its group name equal to 'default', so the poll never moved it back) and could grab raw hardware. One connection per output per pass ran on the UI thread every 3 s while something was closed, with cpal's 2 s init timeout per connection.
+
+**Alternatives:** retry only for a few seconds at startup (misses a daemon restart later); a time-limited cache of the host (stale within the window)
+
+22 decisions about private infrastructure and the gift edition are left out of the public snapshot: D-013, D-015, D-023, D-030, D-031, D-033, D-036, D-037, D-038, D-130, D-137, D-138, D-139, D-162, D-174, D-186, D-242, D-244, D-305, D-316, D-320, D-322.
 
 ## Tests
 
 | Module | Tests | What they cover |
 |---|---|---|
-| app | 68 | hotkey key map, glyph coverage, grid column fit (fit_columns) |
-| app::a11y_tests | 44 | egui_kittest over the real window: every screen in Console and Panel has no unnamed, role-less or unhinted control, no panel VoiceOver can't enter (Pane), no slider without orientation, no control named by its hover text or by a symbol (KNOWN_GAPS empty); a tile's hover card; live labels (tile incl. loops, playing tile, set, cue row, GO, master volume, trim handles, menu check item, transport counter, Toolbar/Sets/Board/Status bar regions); keyboard use of grid and cue list; the set-file dialog (named); live-region announcements. Lib total 212 on macOS (both brands). |
+| app | 85 | hotkey key map, glyph coverage, grid column fit (fit_columns) |
+| app::a11y_tests | 59 | egui_kittest over the real window: every screen in Console and Panel has no unnamed, role-less or unhinted control, no panel VoiceOver can't enter (Pane), no slider without orientation, no control named by its hover text or by a symbol (KNOWN_GAPS empty); a tile's hover card; live labels (tile incl. loops, playing tile, set, cue row, GO, master volume, trim handles, menu check item, transport counter, Toolbar/Sets/Board/Status bar regions); keyboard use of grid and cue list; the set-file dialog (named); live-region announcements. Lib total 212 on macOS (both brands). |
 | app::editor (+ a11y_tests) | 4 | view fit/zoom-around-pointer/pan/clamp, ruler tick steps, zero-crossing snap (editor.rs); the editor driven from the keyboard: Alt+Right one-sample nudge, typed ms and sample times, + and − zoom, closing on reselect, action tiles refused (a11y_tests); the a11y walk gains an 'editor' screen in both themes; controller marker test covers tile.markerMove. Lib total 216 on macOS (both brands). |
-| audio | 42 | mixer: end, trim, loop+fade, fade-in, pause, solo, resample, clamp, peaks, gain above unity, limiter, ducking, talk-over, vamp, fade shapes, speed, markers, routing |
+| audio | 47 | mixer: end, trim, loop+fade, fade-in, pause, solo, resample, clamp, peaks, gain above unity, limiter, ducking, talk-over, vamp, fade shapes, speed, markers, routing |
 | audio + control + controller (mic lock, cpal 0.18) | 4 | audio::picks_configs_as_cpal_0_15_did (I16 over I32/I24, stereo, 44.1 kHz, unbuildable formats skipped); audio::lists_alsa_devices_as_cpal_0_15_did (Linux only: numeric hw:/plughw: twins and null dropped); control::a_microphone_prompt_doesnt_hold_up_commands (real socket, an opener blocking like the macOS prompt: duck.voice/status/set.create/input.list each answer < 1 s; fails with os error 35 after 30 s if the open goes back under the lock); controller::a_recording_waits_for_the_input_to_open (allowed: starts at the input's rate with its notice; denied: new tile removed, reason shown). Lib total 227 on macOS (both brands), 229 on the home server; 232 listed with the CLI tests on macOS. |
 | background | 1 |  |
 | bindings + hotkeys | 4 | MIDI message parsing, source shorthand/matching/describe, press/release/fader invocations, note names and port filters; key combination parsing and ids |
@@ -2364,14 +2676,14 @@ Each decision with its reasoning and the alternatives that were turned down.
 | cli (tests/cli.rs) | 5 | The real binary: offline library commands, exit codes 2-5, --safe, ambiguity; online trigger/status/watch/run against an in-process socket; set files between two libraries |
 | commands | 5 | unique ids, unique shortcuts, menu args, docs/CLI.md is up to date, undoable commands are library commands |
 | control | 4 | short socket paths, socket round-trip + events + waiting while the window holds the Controller, exclusive library lock |
-| controller | 89 | every command implemented; tile refs and ambiguity; play/stop/cue; tile.set validation and hotkeys; sets and view; pickers as effects; gain and normalise; ducking; undo/redo with coalescing and held media; MIDI bindings, learn, faders, auto-map; system-wide key bindings |
+| controller | 102 | every command implemented; tile refs and ambiguity; play/stop/cue; tile.set validation and hotkeys; sets and view; pickers as effects; gain and normalise; ducking; undo/redo with coalescing and held media; MIDI bindings, learn, faders, auto-map; system-wide key bindings |
 | controller (OSC level feedback) | 1 | controller::osc_feedback_sends_tile_levels_ten_times_a_second: against a local UDP socket, a stopped tile sends level 0; a 0.4 tone reads 0.65-0.8; while the level falls (master 0.1) 0.6 s of 50 fps ticks sends 5-7 strictly falling /ls/tile/1/level values; a 0 for /ls/tile/1/level and /ls/now/level on the tick the tile stops; osc.enable --levels false sends 0 once then no /level addresses, and osc.status reports it. On a64ef4f: lib total 271 on macOS (both brands), 277 listed with the CLI tests; 273 lib on the home server. |
 | decode | 12 | mono WAV to stereo, non-audio rejected, FLAC front cover; BS.775 downmix gains (mono, stereo, 5.1 rear/side, 7.1, empty layout, other positions) and a decoded 6-channel extensible WAV |
 | The reference app | 7 |  |
 | input | 3 | voice detector follows the level and gates with a hold |
 | leadstinger-cli (bin) | 1 | shell-style word splitting for --ssh and scripts |
 | level | 3 | peak in dBFS, EBU R128 loudness of a sine, silence and trimmed regions |
-| logic | 19 | triggers, hotkeys, envelope, trim, clock, cue; timecode format, samples format, parse accepts/rejects, round trips |
+| logic | 20 | triggers, hotkeys, envelope, trim, clock, cue; timecode format, samples format, parse accepts/rejects, round trips |
 | logic + audio + controller + model + a11y_tests | 7 | D-153..D-157. logic a_vamp_plays_on_then_the_options_apply (six option combinations through press/release sequences); audio vamps_until_played_on_then_plays_out; controller a_vamping_tile_plays_on_then_its_options_apply (real tile.trigger, six combinations), go_lets_a_vamping_cue_play_on (GO plays on and waits; stepped back onto it; disabled skipped), play_on_aliases_and_old_release_actions (/ls/playon, /ls/release, kinds play_on/playOn/release, an old library's release action), vamp_settings_and_play_on; model a_release_action_is_play_on; a11y a_vamping_pad_says_so_and_the_next_press_plays_on (Console and Panel, real double-clicks). On 070e5f8: lib 336 on macOS (both brands), 345 listed; f26cbf5: 335 lib on the home server. |
 | logic + model + store + controller + pad_options + a11y_tests (+ setfile, starter, tests/cli.rs) | 8 | M22 step 2 (D-145, D-146). logic: every_option_combination (6 combinations x 4 states x press/release), hold_with_pausable_pauses_on_release_and_resumes_on_the_next_hold. model: old_modes_become_pad_options_and_are_still_written, pausable_and_one_shot_exclude_each_other. store: modes_become_pad_options_on_opening. controller: pad_options_from_the_cli_and_how_presses_play (flags, exclusivity, --mode alias, tile.list, real triggers). app::pad_options: option words and badges. a11y: the_inspector_options_are_toggle_buttons (Console and Panel: toggled, exclusivity by clicks, mixed). Also setfile round trip with Hold+Pausable, starter pack flags win over mode, tests/cli.rs bare flags. On 378af64: lib 320 on macOS (both brands), 329 listed; 322 lib on the home server. |
 | menu | 9 | same shortcuts on both platforms, unique and specific-first, disabled items not live |
@@ -2385,19 +2697,19 @@ Each decision with its reasoning and the alternatives that were turned down.
 | paste | 3 | uri-list and gnome-copied-files parsing, percent-decoding, plain-text paths |
 | picture | 3 | decode, downscale keeping aspect, reject non-images |
 | pitch | 2 | An octave up doubles the frequency and keeps the length |
-| quip | 49 | link parsing (good, round trip, clip URLs) and 25 bad links; token file 0600, re-tightened, never in Debug; base64; launcher entry for links; unconnected server refused with nothing fetched; local HTTP server: connect checks the token, same-server redirect, download to a decoded tile with the link's title/trim in a created set, undo, 404 fails the tile; cross-host redirect, HTML answer, size cap and cancel refused. Lib total 188 on macOS (both brands), 189 on the home server. |
+| quip | 77 | link parsing (good, round trip, clip URLs) and 25 bad links; token file 0600, re-tightened, never in Debug; base64; launcher entry for links; unconnected server refused with nothing fetched; local HTTP server: connect checks the token, same-server redirect, download to a decoded tile with the link's title/trim in a created set, undo, 404 fails the tile; cross-host redirect, HTML answer, size cap and cancel refused. Lib total 188 on macOS (both brands), 189 on the home server. |
 | quip::clips (+ a11y_tests on that branch) | 9 | Against a local mock QuipClipper: entries read leniently (line, Show S01E04 · episode, movie (year), 5.1, half a trim is no trim, notes); listing URLs; browse with ETag/304 reuse, 403 detail, missing contract, bad folder/kind/query, wrong token never echoed; quip.new baseline beside the token (never in the library), mark, refused cursor re-baselines; quip.add as FLAC with title/trim/notes and never the listing's own URLs, a set file downloaded on a thread then imported as a set; as=flac on URLs and links; previews from memory on the preview voice, 404 reported. a11y: the_quip_browser_works_from_the_keyboard (ListBox 'Clips', Up/Down, Space previews, Enter adds trimmed, tile keys blocked) and the gaps() walk opens the window in both themes. Lib total 224 on macOS (both brands), 229 listed with the CLI tests. |
 | render (+ controller::export on that branch) | 8 | render: render == live mixer output (two rates), trim and fades on the right samples, loops/vamps one pass, channel mix, cancel, WAV and FLAC decode back to the same 24-bit samples (incl. A one-frame FLAC), jobs leave no .part, safe unique folder names (8). controller::export: tile.render matches the app's pitched copy and leaves the library untouched, set.render names and never overwrites, window effect and parameter checks, renders from the file when nothing is decoded (offline CLI) (4). Lib total 192 on macOS (both brands), 193 on the home server. |
 | rows + app::grid (+ app, controller, store, setfile, a11y_tests) | 11 | M22 slot grid (D-140..D-143). rows: fill rule, blanks placed and kept, inserts into gaps/blanks/new rows, removal drops pad-less rows with their blanks, moves (into and past blanks, flat to), evening out clears blanks (7). app::grid: old columns, narrowing, rows sharing the board's height down to the minimum, even wrapping and empty preview rows, auto columns, drop targets (gaps, blanks, phantom rows incl. past a row's edge), no-op moves, the preview grid with ghosts (8). app: move keys swap with blanks. controller: rows_commands, blank_slots_from_the_cli; store: version_2 and version_3 migrations keep a copy; setfile round trip keeps rows and blanks; a11y: rows_work_from_the_keyboard, tiles_drag_into_rows_and_between_them, pads_drag_into_gaps_blanks_and_phantom_rows (real pointer drags), a_finder_drop_lands_on_the_tile_under_it (gaps, two ghosts, no replace), settings_choose_the_grid_layout. On 5d6f619: lib 316 on macOS (both brands), 325 listed; b16e7a4: 314 lib on the home server. |
 | rows + controller + app::grid + a11y_tests | 4 | D-169/D-170 (D-175..D-178). New: rows::shift_click_selects_the_rectangle_between_two_pads, controller::shift_click_selects_a_rectangle_from_the_cli, a11y::shift_click_selects_a_rectangle_of_pads (real pointer, Cmd-Shift, toggled state), a11y::rows_never_wrap_and_the_board_scrolls_sideways (one width; 720 px one row at 120 px; arrows scroll into view). Rewritten: grid every_pad_shrinks_together_so_the_widest_row_fits, a_row_too_full_for_the_minimum_never_wraps_and_the_board_scrolls_sideways, drop targets past the board's edge. On 8a1d640: lib 340 on macOS (both brands), 349 listed. |
-| setfile | 9 | export then import keeps every tile and set setting; a new library's untouched Set 1 is replaced, a touched one kept; a zipped folder imports and zip-slip entries are refused; safe, unique names |
+| setfile | 10 | export then import keeps every tile and set setting; a new library's untouched Set 1 is replaced, a touched one kept; a zipped folder imports and zip-slip entries are refused; safe, unique names |
 | starter | 3 | manifest pack fills an empty library once (hotkeys, colours, modes, missing and outside paths, marker, reload); folders without a manifest; a full library and an empty folder are left alone; search order |
 | store | 10 | import/reload/cleanup, shared media, corrupt library, user pictures |
 | theme | 10 | theme: tokens equal the FigCraft exports (status colours excluded, D-120); colour helpers; WCAG AA of every pair in each built-in look incl. status pairs (theme::contrast); the icon decodes (5). themes: built-ins round-trip token for token (incl. status tokens and the veil's alpha); bundled assets/themes files equal what the built-ins write; docs/design exports load as themes; partial themes fall back; status colours are themeable (modes, Panel without ui/, veil alpha); Panel tokens follow the palette; import/export/remove; the Harbor example is warning-free with its status colours; slugs (9). controller::themes: commands, restart, hot reload (list follows a rename), remove (1). menu: View ▸ Theme lists installed themes (1); a11y: view_theme_lists_imported_themes (1). On 95065fd: lib total 270 on macOS (both brands), 276 listed with the CLI tests; 272 lib on the home server. |
 | theme + controller + model + a11y_tests | 3 | D-152/D-158..D-160. theme::pad_faces_by_mode (both faces' fills for all 16 colours, normal and HC; titles reach 4.5 / 7:1 and are lightened no further than needed); controller::coloured_pads_setting_round_trips (toggle, set, saved and reopened); a11y::the_editor_of_a_locked_tile_is_read_only (Console and Panel: banner, handles disabled sliders named read-only, 15 controls disabled with the lock reason, Preview/selection/Jump live, tile unchanged, Unlock restores); model: older libraries read Coloured pads off; contrast check covers both pad faces. On 2dc5e49: lib 330 on macOS (both brands), 339 listed; 332 lib on the home server. |
 | transcode (+ store, setfile, demo on that branch) | 5 | when to convert, extensions, install hint, finding ffmpeg (setting/PATH/usual folders), ffmpeg clocks and errors (5). On the branch also: store +2 (5.1 AC-3 and MKV through ffmpeg keep 6 channels/only audio; cancel and a bad file), setfile +1 (AC-3 in a zipped set file), demo +1 (every demo tile decodes). Lib total 171 on macOS, 172 on the home server. |
 | waveform | 6 | pyramid range vs brute force on random audio, level counts, columns zoom/clamp/overflow/degenerate, zero crossings |
-| **total** | **517** | |
+| **total** | **597** | |
 
 ## Platforms
 

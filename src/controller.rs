@@ -53,6 +53,8 @@ pub struct QuipGoto {
     pub query: Option<String>,
     /// The new clips to list (`new: true`), already counted as seen.
     pub new: Option<std::sync::Arc<crate::quip::clips::Listing>>,
+    /// Show the hosted sets (`tab: sets`, true) or the clips (`tab: clips`, false).
+    pub sets: Option<bool>,
 }
 
 /// Where `view.editorZoom` asked the waveform editor to go (D-104); the window takes it.
@@ -115,7 +117,7 @@ const KEY_HELP: &str = "a hotkey is a key on the keyboard's four rows (1–=, q�
 
 /// Undoable commands a locked set lets through: the lock itself, new sets and copies,
 /// and finishing a recording that had already started.
-const LOCK_FREE: &[&str] = &["set.lock", "set.unlock", "set.create", "set.duplicate", "set.import", "record.stop"];
+const LOCK_FREE: &[&str] = &["set.lock", "set.unlock", "set.create", "set.duplicate", "set.import", "record.stop", "quip.sets.open"];
 
 /// A message for the status bar.
 pub struct Notice {
@@ -414,6 +416,8 @@ pub struct Controller {
     pub quip_goto: Option<QuipGoto>,
     /// QuipClipper previews being fetched and set files downloading (src/quip/clips.rs).
     pub quip_jobs: crate::quip::clips::Jobs,
+    /// Hosted sets' downloads and uploads under way (src/quip/sets.rs).
+    pub quip_sets: crate::quip::sets::Jobs,
     /// New clips on the connected servers, asked for now and then (src/quip/watch.rs).
     pub quip_watch: crate::quip::watch::Watch,
     pub show_about: bool,
@@ -661,8 +665,60 @@ const BATCH_UNDO: &str = "Script";
 /// copy or download media, read the clipboard), which putting the sets back can't undo.
 const DRY_RUN_REFUSES: &[&str] = &[
     "record.start", "record.stop", "record.toggle", "replay.save", "set.import", "tile.add", "tile.paste",
-    "tile.replaceAudio", "tile.picture", "quip.import", "quip.add",
+    "tile.replaceAudio", "tile.picture", "quip.import", "quip.add", "quip.sets.open", "quip.sets.pull",
 ];
+
+/// `{"$step": n}` (step n's `id`) or `{"$step": n, "get": "a.b.0"}` (any field of its
+/// result, by a dotted path; numbers index lists) in a batch step's parameters: each must
+/// name an earlier step and hold nothing else.
+fn check_step_refs(v: &Value, step: usize) -> Result<(), String> {
+    match v {
+        Value::Object(o) if o.contains_key("$step") => {
+            let n = o["$step"].as_u64().filter(|n| *n >= 1).ok_or("a $step is a step number, from 1")?;
+            if n as usize >= step {
+                return Err(format!("$step {n} isn't an earlier step"));
+            }
+            if o.get("get").is_some_and(|g| !g.is_string()) || o.keys().any(|k| k != "$step" && k != "get") {
+                return Err("a step reference is {\"$step\": n} or {\"$step\": n, \"get\": \"field.path\"}".into());
+            }
+            Ok(())
+        }
+        Value::Object(o) => o.values().try_for_each(|x| check_step_refs(x, step)),
+        Value::Array(a) => a.iter().try_for_each(|x| check_step_refs(x, step)),
+        _ => Ok(()),
+    }
+}
+
+/// Replace a step's references with what the earlier steps returned.
+fn resolve_step_refs(v: Value, outputs: &[Option<Value>]) -> Result<Value, String> {
+    match v {
+        Value::Object(o) if o.contains_key("$step") => {
+            let n = o["$step"].as_u64().unwrap_or(0) as usize;
+            let out = outputs.get(n.wrapping_sub(1)).ok_or_else(|| format!("$step {n} hasn't run"))?;
+            let out = out.as_ref().ok_or_else(|| format!("step {n} failed, so it has no result to use"))?;
+            let path = o.get("get").and_then(Value::as_str).unwrap_or("id");
+            let mut at = out;
+            for part in path.split('.').filter(|p| !p.is_empty()) {
+                let next = match at {
+                    Value::Array(a) => part.parse::<usize>().ok().and_then(|i| a.get(i)),
+                    Value::Object(m) => m.get(part),
+                    _ => None,
+                };
+                at = next.ok_or_else(|| {
+                    let has = match out {
+                        Value::Object(m) => format!(" (its result has {})", m.keys().cloned().collect::<Vec<_>>().join(", ")),
+                        _ => String::new(),
+                    };
+                    format!("step {n}'s result has no {path}{has}")
+                })?;
+            }
+            Ok(at.clone())
+        }
+        Value::Object(o) => o.into_iter().map(|(k, x)| resolve_step_refs(x, outputs).map(|x| (k, x))).collect::<Result<_, _>>().map(Value::Object),
+        Value::Array(a) => a.into_iter().map(|x| resolve_step_refs(x, outputs)).collect::<Result<_, _>>().map(Value::Array),
+        other => Ok(other),
+    }
+}
 
 /// What a batch changed in the sets: sets and tiles added, removed and changed (by the
 /// fields that differ; a set's `tiles` field means they moved, came or went).
@@ -721,6 +777,12 @@ fn library_changes(before: &[SoundSet], after: &[SoundSet]) -> Value {
 /// Repeated `tile.set`s on one tile closer together than this are one undo step (a
 /// slider drag, typing a title).
 const COALESCE: Duration = Duration::from_millis(1500);
+
+/// The sets before a change made outside a command ([`Controller::undo_point`]).
+pub struct UndoPoint {
+    sets: Vec<SoundSet>,
+    selected: Option<Uuid>,
+}
 
 /// The library's sets as they were before a change.
 pub struct Step {
@@ -834,6 +896,7 @@ impl Controller {
             show_quip: false,
             quip_goto: None,
             quip_jobs: Default::default(),
+            quip_sets: Default::default(),
             quip_watch: Default::default(),
             show_about: false,
             show_shortcuts: false,
@@ -1249,6 +1312,7 @@ impl Controller {
             "output.list" => {
                 let mut out = self.outputs_json();
                 out["devices"] = json!(Engine::output_devices());
+                out["audio"] = json!(crate::audio::audio_system());
                 return Ok(out);
             }
             "output.add" => {
@@ -1599,14 +1663,21 @@ impl Controller {
     }
 
     /// OSC feedback: the current set's tiles (state 0 stopped, 1 playing, 2 paused, title,
-    /// colour, remaining time, progress and, unless turned off, level), the set's name and
-    /// tile count, the cue pointer, the tile in the counter (`/ls/now/...`), master, the
+    /// colour, remaining time, progress and, unless turned off, level), the set's name,
+    /// position and tile count, how many sets there are and each one's name, the cue pointer, the tile in the counter (`/ls/now/...`), master, the
     /// duck and recording.
     pub fn osc_state(&self) -> Vec<(String, crate::osc::OscArg)> {
         use crate::osc::OscArg::{Num, Str};
         use crate::osc::{coarse, countdown};
         let set = self.current_set();
-        let mut out = vec![("/ls/set".to_owned(), Str(set.name.clone())), ("/ls/tiles".to_owned(), Num(set.tiles.len() as f32))];
+        let mut out = vec![
+            ("/ls/set".to_owned(), Str(set.name.clone())),
+            ("/ls/set/position".to_owned(), Num(self.set_idx() as f32 + 1.0)),
+            ("/ls/sets".to_owned(), Num(self.store.library.sets.len() as f32)),
+            ("/ls/tiles".to_owned(), Num(set.tiles.len() as f32)),
+        ];
+        // Every set's name by position, so a show's set keys label themselves (D-333).
+        out.extend(self.store.library.sets.iter().enumerate().map(|(i, s)| (format!("/ls/set/{}/name", i + 1), Str(s.name.clone()))));
         let timing = |s: Option<&VoiceStatus>| match s {
             Some(s) => (coarse(s.remaining(), 0.1), coarse(s.progress() as f64, 0.01), countdown(s.remaining())),
             None => (0.0, 0.0, String::new()),
@@ -1926,6 +1997,7 @@ impl Controller {
         self.poll_transcription();
         self.poll_theme();
         crate::quip::clips::poll(self);
+        crate::quip::sets::poll(self);
         crate::quip::watch::poll(self);
         self.watch_outputs();
         self.run_pending();
@@ -2001,7 +2073,7 @@ impl Controller {
             let c = PadKey::parse(k).ok_or_else(|| bad(format!("{r:?}: {KEY_HELP}")))?;
             return self.tile_for_key(c).ok_or_else(|| CmdError::new("not_found", format!("no tile has the hotkey {} in “{}”", c.label(), cur.name)));
         }
-        if let Some(n) = r.strip_prefix('#') {
+        if let Some(n) = r.strip_prefix('#').filter(|n| !n.contains('/')) {
             let n: usize = n.parse().map_err(|_| bad(format!("bad tile position {r:?}")))?;
             return cur.tiles.get(n.wrapping_sub(1)).map(|t| t.id).ok_or_else(|| {
                 CmdError::new("not_found", format!("“{}” has no tile #{n} (it has {})", cur.name, cur.tiles.len()))
@@ -2048,7 +2120,27 @@ impl Controller {
                 }
             }
         }
-        Err(CmdError::new("not_found", format!("no tile called {r:?}")))
+        // Last, "Set/#N": that set's Nth tile (D-333), so a tile really titled "News/#2"
+        // is still found by its title. The set may be named, `#S` or an id ("#2/#3" is
+        // the second set's third tile); a set name that matches several is ambiguous.
+        let mut ambiguous = None;
+        for (i, _) in r.match_indices('/') {
+            let (set_ref, slot) = (&r[..i], &r[i + 1..]);
+            let Some(n) = slot.strip_prefix('#').and_then(|n| n.parse::<usize>().ok()) else { continue };
+            let si = match self.resolve_set(Some(set_ref)) {
+                Ok(si) => si,
+                Err(e) if e.code == "ambiguous" => {
+                    ambiguous.get_or_insert(e);
+                    continue;
+                }
+                Err(_) => continue,
+            };
+            let set = &lib.sets[si];
+            return set.tiles.get(n.wrapping_sub(1)).map(|t| t.id).ok_or_else(|| {
+                CmdError::new("not_found", format!("“{}” has no tile #{n} (it has {})", set.name, set.tiles.len()))
+            });
+        }
+        Err(ambiguous.unwrap_or_else(|| CmdError::new("not_found", format!("no tile called {r:?}"))))
     }
 
     /// The tile an in-app key plays: the current set's, or with tile keys in every set
@@ -2897,6 +2989,7 @@ impl Controller {
                 return Err(bad(format!("step {n}: {} can't run inside a batch", sp.id)));
             }
             let step_params = step.get("params").cloned().unwrap_or_else(|| json!({}));
+            check_step_refs(&step_params, n).map_err(|m| bad(format!("step {n}: {m}")))?;
             policy.check(sp, &step_params).map_err(|e| CmdError { message: format!("batch.run: step {n}: {}", e.message), ..e })?;
             if dry && sp.kind != Kind::Query && (!sp.undo || sp.kind == Kind::Live || DRY_RUN_REFUSES.contains(&sp.id)) {
                 return Err(bad(format!("step {n}: a dry run can't take {} back, so it doesn't run it", sp.id)));
@@ -2912,9 +3005,17 @@ impl Controller {
         self.store.hold_media(keep);
         self.in_batch = true;
         let mut results = Vec::with_capacity(parsed.len());
+        // What each step returned (None: it failed), for later steps' {"$step": n}.
+        let mut outputs: Vec<Option<Value>> = Vec::with_capacity(parsed.len());
         let mut failed = None;
         for (n, (sp, step_params)) in parsed.into_iter().enumerate() {
-            match self.run(sp.id, step_params) {
+            // A reference may stand for a file path: check the policy on what it became.
+            let run = resolve_step_refs(step_params, &outputs)
+                .map_err(|m| CmdError::new("bad_params", format!("batch.run: step {}: {m}", n + 1)))
+                .and_then(|p| policy.check(sp, &p).map(|()| p))
+                .and_then(|p| self.run(sp.id, p));
+            outputs.push(run.as_ref().ok().cloned());
+            match run {
                 Ok(v) => results.push(json!({"step": n + 1, "command": sp.id, "ok": true, "result": v})),
                 Err(e) => {
                     results.push(json!({"step": n + 1, "command": sp.id, "ok": false, "error": crate::control::error_json(&e)}));
@@ -2964,6 +3065,45 @@ impl Controller {
 
     /// After sets were put back (undo, redo, a batch rolled back): tiles that are gone stop
     /// and leave the inspector.
+    /// After sets changed wholesale off the command path (a hosted set's pull): tiles that
+    /// went stop and leave the inspector.
+    pub(crate) fn settle(&mut self) {
+        self.settle_restored();
+    }
+
+    /// Before a change made outside a command (a background transfer landing): the sets
+    /// as they are, with today's media held so the change can't delete what the step will
+    /// refer to. [`Controller::record_undo`] makes it an undo step once the change is made;
+    /// [`Controller::drop_undo_point`] lets it go when the change failed.
+    pub(crate) fn undo_point(&mut self) -> UndoPoint {
+        let mut keep = self.history.media();
+        keep.extend(self.store.library.media_files());
+        self.store.hold_media(keep);
+        UndoPoint { sets: self.store.library.sets.clone(), selected: self.main_window_set() }
+    }
+
+    /// The change since `point` as one undo step, as transcription records its own.
+    pub(crate) fn record_undo(&mut self, label: &'static str, point: UndoPoint) {
+        if self.store.library.sets == point.sets {
+            return self.drop_undo_point();
+        }
+        let h = &mut self.history;
+        h.undo.push(Step { label, sets: point.sets, selected: point.selected });
+        if h.undo.len() > UNDO_LIMIT {
+            h.undo.remove(0);
+        }
+        h.last = None;
+        h.redo.clear();
+        let held = self.history.media();
+        self.store.hold_media(held);
+    }
+
+    /// Nothing was changed after [`Controller::undo_point`]: hold only what history needs.
+    pub(crate) fn drop_undo_point(&mut self) {
+        let held = self.history.media();
+        self.store.hold_media(held);
+    }
+
     fn settle_restored(&mut self) {
         for id in self.engine.statuses().into_keys() {
             if self.store.library.tile(id).is_none() {
@@ -3121,6 +3261,24 @@ impl Controller {
             // /ls/release is Play On's old name (D-156).
             ["ls", "playon" | "release"] => tile.map(|t| ("tile.playOn".into(), json!({"tile": t}))),
             ["ls", "jump"] => tile.map(|t| ("tile.jump".into(), json!({"tile": t, "marker": m.str(1).unwrap_or("#1")}))),
+            // A show's set keys (D-333): `/ls/set "Name"` or `"#3"`, or a number (a position;
+            // 0 is a key's release and does nothing), `/ls/set/next|prev` on the press, and
+            // `/ls/set/S/tile/N/trigger` for a set's slot whichever set is up.
+            ["ls", "set"] => match (m.str(0), m.num(0)) {
+                (Some(r), _) => Some(("set.select".into(), json!({"set": r}))),
+                (None, Some(v)) if v >= 0.5 => Some(("set.select".into(), json!({"set": format!("#{}", v.round() as i64)}))),
+                _ => return,
+            },
+            ["ls", "set", dir @ ("next" | "prev")] if on(0) => Some((format!("set.{dir}"), json!({}))),
+            ["ls", "set", "next" | "prev"] => return,
+            // The set by its id, so a set that happens to be called "#2" can't stand in.
+            ["ls", "set", s, "tile", n, "trigger"] => match (s.parse::<usize>(), n.parse::<usize>()) {
+                (Ok(s), Ok(n)) => {
+                    let set = self.store.library.sets.get(s.wrapping_sub(1)).map_or_else(|| format!("#{s}"), |set| set.id.to_string());
+                    Some(("tile.trigger".into(), json!({"tile": format!("{set}/#{n}"), "event": event(0)})))
+                }
+                _ => None,
+            },
             ["ls", "go"] if on(0) => Some(("cue.go".into(), json!({}))),
             ["ls", "go"] => return,
             ["ls", "stopall"] => Some(("transport.stopAll".into(), json!({"immediate": m.num(0).is_some_and(|v| v >= 0.5)}))),
@@ -3832,7 +3990,14 @@ impl Controller {
             "tile.preview" => {
                 let id = self.tile_param(&p)?;
                 let (from, to) = (p.f64("from")?, p.f64("to")?);
-                if self.engine.state(id) == PlayState::Stopped {
+                // restart (the editor's To start): play the preview again from its start,
+                // never a live playback (that would stop it), so it never toggles off.
+                let restart = p.bool("restart")?.unwrap_or(false);
+                let sounding = self.engine.state(id) != PlayState::Stopped;
+                if restart && sounding && !self.messages.previews.contains(&id) {
+                    return Err(CmdError::new("not_previewing", "tile.preview restart: it's playing live, not previewing; nothing changed"));
+                }
+                if !sounding || restart {
                     let mut tile = self.store.library.tile(id).cloned().expect("resolved");
                     if from.is_some() || to.is_some() {
                         // A stretch (the editor's Play Selection, D-104): just it, once.
@@ -4438,7 +4603,8 @@ impl Controller {
                     }
                 }
             }
-            "quip.connect" | "quip.disconnect" | "quip.list" | "quip.import" | "quip.pair" | "quip.pairing" | "quip.discover" | "quip.browse" | "quip.search" | "quip.new" | "quip.add" | "quip.preview" => {
+            "quip.connect" | "quip.disconnect" | "quip.list" | "quip.import" | "quip.pair" | "quip.pairing" | "quip.discover" | "quip.browse" | "quip.search" | "quip.new" | "quip.add" | "quip.preview"
+            | "quip.sets.list" | "quip.sets.status" | "quip.sets.open" | "quip.sets.pull" | "quip.sets.push" | "quip.sets.upload" | "quip.sets.unlink" => {
                 crate::quip::command(self, id, &params)
             }
             "import.cancel" => {
@@ -4697,7 +4863,13 @@ impl Controller {
             "view.quip" => {
                 self.needs_window(id, "a window")?;
                 let want_new = p.bool("new")?.unwrap_or(false);
-                let open = p.bool("open")?.unwrap_or(!self.show_quip || want_new || p.str("server")?.is_some() || p.str("folder")?.is_some() || p.str("query")?.is_some());
+                let tab = match p.str("tab")? {
+                    None => None,
+                    Some("sets") => Some(true),
+                    Some("clips") => Some(false),
+                    Some(other) => return Err(CmdError::new("bad_params", format!("view.quip: tab is clips or sets, not {other:?}"))),
+                };
+                let open = p.bool("open")?.unwrap_or(!self.show_quip || want_new || tab.is_some() || p.str("server")?.is_some() || p.str("folder")?.is_some() || p.str("query")?.is_some());
                 self.show_quip = open;
                 if !open {
                     return Ok(json!({"open": false}));
@@ -4716,8 +4888,10 @@ impl Controller {
                 }
                 let (folder, query) = (p.str("folder")?.map(str::to_owned), p.str("query")?.map(str::to_owned));
                 let count = new.as_ref().map(|l| l.clips.len());
-                if server.is_some() || folder.is_some() || query.is_some() || new.is_some() {
-                    self.quip_goto = Some(QuipGoto { server: server.clone(), folder, query, new });
+                // Folders, searches and new clips are on the Clips tab.
+                let sets = tab.or((folder.is_some() || query.is_some() || new.is_some()).then_some(false));
+                if server.is_some() || sets.is_some() {
+                    self.quip_goto = Some(QuipGoto { server: server.clone(), folder, query, new, sets });
                 }
                 let mut v = json!({"open": true});
                 if want_new {
@@ -4756,7 +4930,7 @@ impl Controller {
             // ── settings
             "device.list" => {
                 self.devices = Engine::output_devices();
-                Ok(json!({"devices": self.devices, "current": self.store.library.output_device}))
+                Ok(json!({"devices": self.devices, "current": self.store.library.output_device, "audio": crate::audio::audio_system()}))
             }
             "device.set" | "device.reconnect" => {
                 if id == "device.set" {
@@ -7343,6 +7517,129 @@ mod tests {
         assert_eq!(c.execute("osc.enable", json!({"port": 80})).unwrap_err().code, "bad_params");
     }
 
+    /// A Companion page for a show of many sets (D-333): keys that jump to a set by name,
+    /// position or number, next and previous, and keys that play a set's slot whichever
+    /// set is up, all with one plain argument or none.
+    #[test]
+    fn osc_jumps_between_sets_and_plays_by_set_and_slot() {
+        use crate::osc::{OscArg, OscMessage};
+        let (mut c, root) = controller();
+        let first = add(&mut c, &root, &["Horn", "Bed"]);
+        c.execute("set.create", json!({"name": "Second Board"})).unwrap();
+        c.execute("set.select", json!({"set": "Second Board"})).unwrap();
+        let second = add(&mut c, &root, &["Cheer", "Boo", "Sting"]);
+        // A third set, so a release that also stepped would show (next stops at the last).
+        c.execute("set.create", json!({"name": "Third Board"})).unwrap();
+        let msg = |addr: &str, args: Vec<OscArg>| OscMessage { addr: addr.into(), args };
+        let n = |v: f32| OscArg::Num(v);
+        let s = |v: &str| OscArg::Str(v.into());
+        let current = |c: &Controller| c.current_set().name.clone();
+
+        c.osc(&msg("/ls/set", vec![s("#1")]), None);
+        assert_eq!(current(&c), "Set 1", "by position");
+        c.osc(&msg("/ls/set", vec![s("second board")]), None);
+        assert_eq!(current(&c), "Second Board", "by name, any case");
+        c.osc(&msg("/ls/set", vec![n(1.0)]), None);
+        assert_eq!(current(&c), "Set 1", "a number is a position");
+        c.osc(&msg("/ls/set", vec![n(0.0)]), None);
+        assert_eq!(current(&c), "Set 1", "0, a key's release, changes nothing");
+        assert!(!c.notice.as_ref().is_some_and(|n| n.error), "and isn't an error: {:?}", c.notice.as_ref().map(|n| &n.text));
+        c.osc(&msg("/ls/set/next", vec![n(1.0)]), None);
+        assert_eq!(current(&c), "Second Board", "next, on the press");
+        c.osc(&msg("/ls/set/next", vec![n(0.0)]), None);
+        assert_eq!(current(&c), "Second Board", "the release doesn't step again");
+        c.osc(&msg("/ls/set/prev", vec![]), None);
+        assert_eq!(current(&c), "Set 1", "no argument is a press");
+
+        // Play a slot of another set without leaving this one; hold follows the key.
+        c.execute("tile.set", json!({"tile": second[2].to_string(), "hold": true})).unwrap();
+        c.osc(&msg("/ls/set/2/tile/3/trigger", vec![n(1.0)]), None);
+        assert_eq!(c.engine.state(second[2]), PlayState::Playing, "{:?}", c.notice.as_ref().map(|n| &n.text));
+        assert_eq!(current(&c), "Set 1", "the page stays on its set");
+        c.osc(&msg("/ls/set/2/tile/3/trigger", vec![n(0.0)]), None);
+        assert_ne!(c.engine.state(second[2]), PlayState::Playing, "a Hold tile stops on the key's release");
+        c.osc(&msg("/ls/trigger", vec![s("Second Board/#2")]), None);
+        assert_eq!(c.engine.state(second[1]), PlayState::Playing, "Set/#N names a slot");
+        c.osc(&msg("/ls/play", vec![s("#1/#2")]), None);
+        assert_eq!(c.engine.state(first[1]), PlayState::Playing, "#S/#N too");
+        assert_eq!(c.resolve_tile("Second Board/#4").unwrap_err().code, "not_found");
+        // A tile whose title really is "#2" is still found by title first.
+        c.execute("tile.set", json!({"tile": "Horn", "title": "#2"})).unwrap();
+        assert_eq!(c.resolve_tile("Set 1/#2").unwrap(), first[0]);
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// `Set/#N` is the last resort (review of D-333): a tile really titled "News/#2" is
+    /// still found by its title, an ambiguous set name is reported as ambiguous, and an
+    /// OSC slot address means the set at that position even if a set is called "#2".
+    #[test]
+    fn set_slot_references_keep_titles_and_ambiguity() {
+        use crate::osc::{OscArg, OscMessage};
+        let (mut c, root) = controller();
+        let hash = add(&mut c, &root, &["#3"]);
+        c.execute("set.rename", json!({"set": "#1", "name": "#2"})).unwrap();
+        c.execute("set.create", json!({"name": "News"})).unwrap();
+        c.execute("set.select", json!({"set": "News"})).unwrap();
+        let news = add(&mut c, &root, &["Open", "Sting", "Close"]);
+        c.execute("set.create", json!({"name": "Other"})).unwrap();
+        c.execute("set.select", json!({"set": "Other"})).unwrap();
+        let other = add(&mut c, &root, &["Odd"]);
+        c.execute("tile.set", json!({"tile": other[0].to_string(), "title": "News/#2"})).unwrap();
+        assert_eq!(c.resolve_tile("News/#2").unwrap(), other[0], "the title first");
+        assert_eq!(c.resolve_tile("News/#3").unwrap(), news[2], "then the slot");
+        // Two sets called "Dup": ambiguous, with the candidates, not "no tile called".
+        for _ in 0..2 {
+            c.execute("set.create", json!({"name": "Dup"})).unwrap();
+        }
+        let e = c.resolve_tile("Dup/#1").unwrap_err();
+        assert_eq!(e.code, "ambiguous", "{}", e.message);
+        assert_eq!(e.candidates.len(), 2);
+        // /ls/set/2/tile/3/trigger is set 2 (News), slot 3, not the set called "#2".
+        c.osc(&OscMessage { addr: "/ls/set/2/tile/3/trigger".into(), args: vec![OscArg::Num(1.0)] }, None);
+        assert_eq!(c.engine.state(news[2]), PlayState::Playing);
+        assert_ne!(c.engine.state(hash[0]), PlayState::Playing);
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn osc_feedback_says_which_set_is_up() {
+        let (mut c, root) = controller();
+        add(&mut c, &root, &["Horn"]);
+        c.execute("set.create", json!({"name": "Second Board"})).unwrap();
+        c.execute("set.select", json!({"set": "#1"})).unwrap();
+        let rx = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        rx.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
+        let port = rx.local_addr().unwrap().port();
+        c.execute("osc.enable", json!({"on": true, "port": 9210, "feedback": format!("127.0.0.1:{port}")})).unwrap();
+        let read_all = |rx: &std::net::UdpSocket| {
+            let mut got = Vec::new();
+            let mut buf = [0u8; 2048];
+            while let Ok((n, _)) = rx.recv_from(&mut buf) {
+                got.extend(crate::osc::messages(rosc::decoder::decode_udp(&buf[..n]).unwrap().1));
+                rx.set_read_timeout(Some(Duration::from_millis(100))).unwrap();
+            }
+            got
+        };
+        let num = |ms: &[OscMessage], a: &str| ms.iter().find(|m| m.addr == a).and_then(|m| m.num(0));
+        c.tick(0.0);
+        let first = read_all(&rx);
+        assert_eq!(num(&first, "/ls/sets"), Some(2.0));
+        assert_eq!(num(&first, "/ls/set/position"), Some(1.0));
+        let text = |ms: &[OscMessage], a: &str| ms.iter().find(|m| m.addr == a).and_then(|m| m.str(0).map(str::to_owned));
+        assert_eq!(text(&first, "/ls/set/2/name").as_deref(), Some("Second Board"), "every set's name, for set keys");
+        assert_eq!(text(&first, "/ls/set/1/name").as_deref(), Some("Set 1"));
+        c.execute("set.select", json!({"set": "Second Board"})).unwrap();
+        c.tick(0.0);
+        assert_eq!(num(&read_all(&rx), "/ls/set/position"), Some(2.0));
+        // A set removed: its name goes out once more, blank.
+        c.execute("set.delete", json!({"set": "Second Board"})).unwrap();
+        c.tick(0.0);
+        let after = read_all(&rx);
+        assert_eq!(text(&after, "/ls/set/2/name").as_deref(), Some(""));
+        assert_eq!(num(&after, "/ls/sets"), Some(1.0));
+        std::fs::remove_dir_all(root).ok();
+    }
+
     #[test]
     fn osc_feedback_sends_changes() {
         let (mut c, root) = controller();
@@ -7540,17 +7837,24 @@ mod tests {
             let parts: Vec<&str> = a.split('/').collect();
             match parts.as_slice() {
                 ["", "ls", "tile", n, rest @ ..] if n.parse::<u32>().is_ok() => format!("/ls/tile/N/{}", rest.join("/")),
+                ["", "ls", "set", s, "tile", n, rest @ ..] if s.parse::<u32>().is_ok() && n.parse::<u32>().is_ok() => {
+                    format!("/ls/set/S/tile/N/{}", rest.join("/"))
+                }
+                ["", "ls", "set", s, rest @ ..] if s.parse::<u32>().is_ok() => format!("/ls/set/S/{}", rest.join("/")),
                 _ => a.to_owned(),
             }
         };
         let mut known: Vec<String> = c.osc_state().into_iter().map(|(a, _)| generic(&a)).collect();
         known.extend(
-            ["/ls/tile/N/trigger", "/ls/trigger", "/ls/play", "/ls/stop", "/ls/playon", "/ls/release", "/ls/jump", "/ls/go", "/ls/stopall", "/ls/master", "/ls/duck", "/ls/cmd", "/ls/resync"]
-                .map(String::from),
+            [
+                "/ls/tile/N/trigger", "/ls/trigger", "/ls/play", "/ls/stop", "/ls/playon", "/ls/release", "/ls/jump", "/ls/go", "/ls/stopall", "/ls/master",
+                "/ls/duck", "/ls/cmd", "/ls/resync", "/ls/set", "/ls/set/next", "/ls/set/prev", "/ls/set/S/tile/N/trigger",
+            ]
+            .map(String::from),
         );
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
         let mut seen = 0;
-        for f in ["companion/leadstinger.companionconfig", "open-stage-control/leadstinger.json", "make-layouts.py"] {
+        for f in ["companion/leadstinger.companionconfig", "companion/leadstinger-sets.companionconfig", "open-stage-control/leadstinger.json", "make-layouts.py"] {
             let text = std::fs::read_to_string(dir.join(f)).unwrap();
             for (i, _) in text.match_indices("/ls/") {
                 let addr: String = text[i..].chars().take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '/').collect();
@@ -7662,6 +7966,45 @@ mod tests {
         c.execute("tile.preview", json!({"tile": "Horn"})).unwrap();
         assert_eq!(c.cue.get(&set).copied(), before);
         assert_eq!(c.engine.state(c.resolve_tile("Horn").unwrap()), PlayState::Playing);
+    }
+
+    /// The editor's To start (review, 2026-12-12): `tile.preview restart` plays the
+    /// preview again from its start (or the stretch's), on the Preview output, and never
+    /// touches a live playback, the cue pointer or a Disabled tile's refusal.
+    #[test]
+    fn a_preview_restart_stays_a_preview() {
+        let (mut c, root) = controller();
+        c.engine = Engine::fake(&["Speakers", "Headphones"]);
+        add(&mut c, &root, &["Horn", "Bed"]);
+        let horn = c.resolve_tile("Horn").unwrap();
+        c.execute("settings.previewOutput", json!({"on": true, "device": "Headphones"})).unwrap();
+        c.tick(0.1);
+        let set = c.current_set().id;
+        let before = c.cue.get(&set).copied();
+        c.execute("tile.preview", json!({"tile": "Horn"})).unwrap();
+        let outputs = c.engine.outputs_of(horn);
+        assert!(!outputs.is_empty() && !outputs.iter().any(|o| o == "Main"), "a preview: {outputs:?}");
+        c.tick(0.2);
+        // Again from the start, still a preview, still playing (not toggled off).
+        c.execute("tile.preview", json!({"tile": "Horn", "restart": true})).unwrap();
+        assert_eq!(c.engine.state(horn), PlayState::Playing);
+        assert!(c.engine.statuses()[&horn].position < 0.1, "from the start");
+        assert_eq!(c.engine.outputs_of(horn), outputs, "nothing on Main");
+        assert!(c.messages.previews.contains(&horn));
+        assert_eq!(c.cue.get(&set).copied(), before, "the cue pointer hasn't moved");
+        // A stretch restarts from the stretch.
+        c.execute("tile.preview", json!({"tile": "Horn", "from": 0.2, "to": 0.4, "restart": true})).unwrap();
+        assert!((c.engine.statuses()[&horn].from - 0.2).abs() < 1e-3);
+        // A Disabled tile previews, and restarts, as before.
+        c.execute("tile.set", json!({"tile": "Horn", "disabled": true})).unwrap();
+        c.execute("tile.preview", json!({"tile": "Horn", "restart": true})).unwrap();
+        assert_eq!(c.engine.state(horn), PlayState::Playing);
+        // A live playback is refused and left playing.
+        c.execute("tile.play", json!({"tile": "Bed"})).unwrap();
+        let bed = c.resolve_tile("Bed").unwrap();
+        assert_eq!(c.execute("tile.preview", json!({"tile": "Bed", "restart": true})).unwrap_err().code, "not_previewing");
+        assert_eq!(c.engine.state(bed), PlayState::Playing);
+        assert_eq!(c.engine.outputs_of(bed), ["Main"]);
     }
 
     #[test]
@@ -8273,5 +8616,51 @@ mod tests {
         let e = c.execute("batch.run", json!({"steps": [{"command": "batch.run", "params": {"steps": []}}]})).unwrap_err();
         assert_eq!(e.code, "bad_params");
         assert_eq!(c.execute("batch.run", json!({})).unwrap_err().code, "bad_params");
+    }
+
+    /// A step can use what an earlier one returned: `{"$step": n}` is its id, and `get`
+    /// reaches any field. References are checked before anything runs, and the policy
+    /// again on what they became.
+    #[test]
+    fn batch_steps_refer_to_earlier_results() {
+        let (mut c, _root) = controller();
+        let r = c
+            .execute("batch.run", json!({"steps": [
+                {"command": "set.create", "params": {"name": "New"}},
+                {"command": "set.rename", "params": {"set": {"$step": 1}, "name": "Renamed"}},
+                {"command": "set.duplicate", "params": {"set": {"$step": 1, "get": "id"}}},
+                {"command": "set.rename", "params": {"set": {"$step": 3}, "name": "Copy"}},
+            ]}))
+            .unwrap();
+        assert_eq!(r["ok"], true, "{r}");
+        assert!(set_names(&c).contains(&"Renamed".to_owned()) && set_names(&c).contains(&"Copy".to_owned()), "{:?}", set_names(&c));
+
+        let before = set_names(&c);
+        for (steps, says) in [
+            (json!([{"command": "set.rename", "params": {"set": {"$step": 1}, "name": "x"}}]), "earlier"),
+            (json!([{"command": "set.create"}, {"command": "set.rename", "params": {"set": {"$step": 1, "get": 3}}}]), "step reference"),
+            (json!([{"command": "set.create"}, {"command": "set.rename", "params": {"set": {"$step": 1, "extra": 1}}}]), "step reference"),
+        ] {
+            let e = c.execute("batch.run", json!({"steps": steps})).unwrap_err();
+            assert!(e.code == "bad_params" && e.message.contains(says), "{}", e.message);
+        }
+        // At run time: a field that isn't there, or a step that failed.
+        let r = c.execute("batch.run", json!({"atomic": false, "steps": [
+            {"command": "set.create", "params": {"name": "Kept"}},
+            {"command": "set.rename", "params": {"set": {"$step": 1, "get": "nope"}, "name": "x"}},
+            {"command": "set.rename", "params": {"set": "No Such Set", "name": "x"}},
+            {"command": "set.rename", "params": {"set": {"$step": 3}, "name": "y"}},
+        ]})).unwrap();
+        assert!(r["steps"][1]["error"]["message"].as_str().unwrap().contains("has no nope (its result has id)"), "{r}");
+        assert!(r["steps"][3]["error"]["message"].as_str().unwrap().contains("step 3 failed"), "{r}");
+        assert!(set_names(&c).contains(&"Kept".to_owned()));
+        assert_eq!(set_names(&c).len(), before.len() + 1);
+
+        // A reference that becomes a file path is checked against the policy.
+        let e = c.execute_with("batch.run", json!({"steps": [
+            {"command": "library.path"},
+            {"command": "tile.add", "params": {"paths": [{"$step": 1, "get": "library"}]}},
+        ]}), &Policy::safe(vec![])).unwrap();
+        assert_eq!(e["steps"][1]["error"]["code"], "refused", "{e}");
     }
 }

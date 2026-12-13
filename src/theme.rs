@@ -1595,7 +1595,8 @@ pub fn paint_cassette(p: &egui::Painter, rect: Rect) {
 }
 
 /// The ink a galley's capitals cover, in the galley's own coordinates (the tail of a Q,
-/// which hangs below the line, left out of its height).
+/// which hangs below the line, left out of its height). The tests check labels' ink with it.
+#[cfg(test)]
 pub(crate) fn galley_ink(galley: &egui::Galley) -> Rect {
     let mut ink = Rect::NOTHING;
     for placed in &galley.rows {

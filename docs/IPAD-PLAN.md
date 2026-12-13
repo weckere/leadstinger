@@ -69,8 +69,10 @@ from `ios/project.yml` with xcodegen (run through nix), builds it with automatic
 `LEADSTINGER_TEAM`, and installs and launches it with `xcrun devicectl`. The Xcode project only wraps
 the Rust build (a Run Script phase, `scripts/ios-xcode-phase.sh`) so Xcode can sign the bundle and make
 the development profile. Checked: the project builds and the app runs in the simulator when built through
-it, and the device slice (aarch64-apple-ios) compiles unsigned. Not checked: signing, install and launch on
-a device, since none was attached; the first signed build also registers the app id with the team.
+it, and a signed Debug build installs and launches on an iPad Pro 13-inch (M4) with `xcrun devicectl`
+(verified 2026-11-27: build succeeded, the app is listed on the device as 0.4.0 and its process was running
+after launch). Not checked: anything on the device's screen (the board, touch, sound, the file picker), since
+nobody has looked at it yet. The first signed build registers the app id with the team.
 Development builds expire with their profile (a week for a free team, a year for a paid one).
 
 ## Apple account

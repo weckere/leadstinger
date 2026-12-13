@@ -25,6 +25,8 @@
   `.desktop` entry and an icon. It uses your system's ALSA, GTK 3, X11/Wayland and OpenGL
   libraries, and needs glibc 2.35 or later (Ubuntu 22.04, Debian 12 or newer). On NixOS,
   use Nix (below) or nix-ld.
-- **Nix**: `nix run github:weckere/leadstinger`.
+- **Nix**: `nix run github:weckere/leadstinger`. This is the Linux build that plays to
+  PipeWire directly and lists its sinks by name; the AppImage and the tarball play
+  through ALSA (PipeWire's ALSA or PulseAudio plugin), so they offer ALSA's devices.
 
 `SHA256SUMS` lists the checksums.

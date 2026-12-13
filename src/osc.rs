@@ -9,9 +9,12 @@
 //! ```text
 //! /ls/tile/3/trigger [f]     tile #3, as its hotkey would (press/release)
 //! /ls/key/q [f]              the tile with hotkey q (/ls/key/alt+q with Option)
-//! /ls/trigger s:ref [f]      a tile by name, id or Set/Title
+//! /ls/trigger s:ref [f]      a tile by name, id, Set/Title or Set/#N
 //! /ls/play s:ref   /ls/stop s:ref   /ls/playon s:ref (or /ls/release)   /ls/jump s:ref s:marker
 //! /ls/go   /ls/stopall [f: 1 = at once]   /ls/master f(0-1)   /ls/duck f(1/0)
+//! /ls/set s:ref | f          set.select: by name, id or #N, or a position (0 does nothing)
+//! /ls/set/next [f]   /ls/set/prev [f]     set.next / set.prev on the press (stop at the ends)
+//! /ls/set/2/tile/3/trigger [f]            set 2's tile #3 (press/release); the set stays
 //! /ls/cmd s:command [s:json params]       any other allowed command
 //! /ls/resync                 send the whole feedback state again now
 //! ```

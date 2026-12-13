@@ -524,7 +524,7 @@ impl StingerApp {
                 (Grip::Word, Glyph::GripWord, "Arrows move the whole word", "The arrow keys move the whole word, keeping its length (Up/Down switch)"),
                 (Grip::End, Glyph::GripEnd, "Arrows move the word's end", "The arrow keys move the word's end (Up/Down switch)"),
             ] {
-                let b = icons::button(ui, glyph, name, !locked, sel.grip == grip);
+                let b = icons::square(ui, glyph, name, !locked, sel.grip == grip);
                 let on = sel.grip == grip;
                 b.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, !locked, on, name));
                 if theme::hint_or(b, format!("{tip}. {KEYS}"), tips::LOCKED_WHY).clicked() {
@@ -534,7 +534,7 @@ impl StingerApp {
             }
             ui.separator();
             let at = playhead.or(cursor);
-            let tap = icons::button(ui, Glyph::StartAtPlayhead, "Start at Playhead", at.is_some() && !locked, false);
+            let tap = icons::square(ui, Glyph::StartAtPlayhead, "Start at Playhead", at.is_some() && !locked, false);
             if theme::hint_or(tap, "Start this word where it's playing (or at the cursor), then select the next word: Enter on the selected word does the same", why("Play the tile, or click the waveform to place the cursor, first")).clicked() {
                 if let Some(at) = at {
                     actions.push(inv!("tile.subtitleTap", {"tile": id, "line": li + 1, "word": wi + 1, "at": at}).into());
@@ -544,7 +544,7 @@ impl StingerApp {
                     }
                 }
             }
-            let join = icons::button(ui, Glyph::JoinNext, "Join Next", wi + 1 < words.len() && !locked, false);
+            let join = icons::square(ui, Glyph::JoinNext, "Join Next", wi + 1 < words.len() && !locked, false);
             if theme::hint_or(join, "Join this word and the next into one", why("It's the line's last word")).clicked() {
                 actions.push(inv!("tile.subtitleWordJoin", {"tile": id, "line": li + 1, "word": wi + 1}).into());
             }
@@ -553,20 +553,20 @@ impl StingerApp {
                 actions.push(inv!("tile.subtitleAutoAlign", {"tile": id, "line": li + 1}).into());
             }
             let busy = self.ctl.transcriber.busy(id).is_some();
-            let align = icons::button(ui, Glyph::AlignWords, "Align Words", !locked && !line.aligned && !busy, false);
+            let align = icons::square(ui, Glyph::AlignWords, "Align Words", !locked && !line.aligned && !busy, false);
             let align_why = if locked { tips::LOCKED_WHY } else if busy { "It's being transcribed" } else { "The line was placed by hand: Reset Line first" };
             if theme::hint_or(align, format!("Align Words: {}", super::transcribe_ui::ALIGN_TIP), align_why).clicked() {
                 actions.push(inv!("tile.alignWords", {"tile": id, "line": li + 1}).into());
             }
-            let reset = icons::button(ui, Glyph::Reset, "Reset Line", line.source_timing.is_some() && !locked, false);
+            let reset = icons::square(ui, Glyph::Reset, "Reset Line", line.source_timing.is_some() && !locked, false);
             if theme::hint_or(reset, "Reset Line: put the line's timing back as the subtitles gave it", why("The line hasn't been changed here")).clicked() {
                 actions.push(inv!("tile.subtitleReset", {"tile": id, "line": li + 1}).into());
             }
-            let resplit = icons::button(ui, Glyph::SplitAgain, "Split Again", !locked, false);
+            let resplit = icons::square(ui, Glyph::SplitAgain, "Split Again", !locked, false);
             if theme::hint_or(resplit, "Split Again: drop the line's word timings and spread its words evenly over it", tips::LOCKED_WHY).clicked() {
                 actions.push(inv!("tile.subtitleText", {"tile": id, "line": li + 1}).into());
             }
-            let delete = icons::button(ui, Glyph::DeleteLine, "Delete Line", !locked, false);
+            let delete = icons::square(ui, Glyph::DeleteLine, "Delete Line", !locked, false);
             if theme::hint_or(delete, "Delete Line: remove this whole line (Delete or Backspace on its bar in the lane does the same; Undo puts it back)", tips::LOCKED_WHY).clicked() {
                 actions.push(inv!("tile.subtitleDelete", {"tile": id, "line": li + 1}).into());
             }
@@ -614,7 +614,7 @@ impl StingerApp {
                 let resp = theme::hint_or(theme::name(theme::text_field(ui, edit), "New subtitle line"), tip, tips::LOCKED_WHY);
                 let entered = resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                 let ready = !text.trim().is_empty() && (span.is_some() || at.is_some());
-                let add = icons::button(ui, Glyph::AddLine, "Add Line", ready && !locked, false);
+                let add = icons::square(ui, Glyph::AddLine, "Add Line", ready && !locked, false);
                 let why = if locked {
                     tips::LOCKED_WHY
                 } else if text.trim().is_empty() {

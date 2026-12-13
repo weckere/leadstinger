@@ -38,10 +38,20 @@ pub fn py_name(word: &str) -> String {
     out
 }
 
+/// `_Tile` for `tile`, `_QuipSets` for `quip.sets`.
 fn class_name(area: &str) -> String {
-    let mut c = area.chars();
-    let first = c.next().map(|f| f.to_ascii_uppercase()).unwrap_or('_');
-    format!("_{first}{}", c.as_str())
+    let mut out = String::from("_");
+    for part in area.split('.') {
+        let mut c = part.chars();
+        out.extend(c.next().map(|f| f.to_ascii_uppercase()));
+        out.push_str(c.as_str());
+    }
+    out
+}
+
+/// A command's method name within its area: the last word of its id.
+fn method_name(id: &str) -> String {
+    py_name(id.rsplit_once('.').map_or(id, |(_, m)| m))
 }
 
 /// Words to lines of at most `width` characters, each starting with `indent`.
@@ -111,9 +121,34 @@ pub fn generate() -> String {
     let mut out = String::from(HEAD);
     let areas: Vec<_> = by_area().into_iter().filter(|(a, _)| !NO_AREA.contains(a)).collect();
     for (area, specs) in &areas {
-        let _ = writeln!(out, "\nclass {}(_Area):\n    \"\"\"The `{area}.*` commands.\"\"\"\n", class_name(area));
+        // Commands a word deeper (`quip.sets.list`) get a class of their own, reached as
+        // an attribute of the area's (`ls.quip.sets.list()`).
+        let mut subs: Vec<&str> = Vec::new();
         for s in specs {
-            method(&mut out, s, &py_name(s.id.split_once('.').map_or(s.id, |(_, m)| m)));
+            if let Some((sub, _)) = s.id.split_once('.').and_then(|(_, rest)| rest.split_once('.')) {
+                if !subs.contains(&sub) {
+                    subs.push(sub);
+                }
+            }
+        }
+        for sub in &subs {
+            let full = format!("{area}.{sub}");
+            let _ = writeln!(out, "\nclass {}(_Area):\n    \"\"\"The `{full}.*` commands.\"\"\"\n", class_name(&full));
+            for s in specs.iter().filter(|s| s.id.starts_with(&format!("{full}."))) {
+                method(&mut out, s, &method_name(s.id));
+            }
+        }
+        let _ = writeln!(out, "\nclass {}(_Area):\n    \"\"\"The `{area}.*` commands.\"\"\"\n", class_name(area));
+        if !subs.is_empty() {
+            let names: Vec<String> = subs.iter().map(|s| format!("{:?}, ", py_name(s))).collect();
+            let _ = writeln!(out, "    __slots__ = ({})\n\n    def __init__(self, conn):\n        super().__init__(conn)", names.concat().trim_end());
+            for sub in &subs {
+                let _ = writeln!(out, "        self.{} = {}(conn)", py_name(sub), class_name(&format!("{area}.{sub}")));
+            }
+            out.push('\n');
+        }
+        for s in specs.iter().filter(|s| s.id.matches('.').count() < 2) {
+            method(&mut out, s, &method_name(s.id));
         }
     }
     out.push_str(CLIENT_HEAD);
@@ -139,8 +174,8 @@ PATH (or `cli=` / LEADSTINGER_CLI naming it).
         ls.tile.trigger("Rimshot")
         print(ls.status()["playing"])
         with ls.batch() as b:                          # one undo step; nothing kept on failure
-            for i, t in enumerate(ls.tile.list(set="Show")):
-                b.tile.set(t["id"], title=f"{i + 1:02} {t['title']}")
+            show = b.set.create("Encore")              # a reference to that step's result
+            b.set.rename("Encore!", set=show)          # ... standing for the new set's id
         print(b.result["changes"])
 
 Commands take the registry's parameter names as keyword arguments (`fadeIn=0.5`), and the
@@ -155,7 +190,7 @@ import json
 import os
 import subprocess
 
-__all__ = ["connect", "Error", "LeadStinger"]
+__all__ = ["connect", "Error", "LeadStinger", "StepRef"]
 
 _UNSET = object()
 
@@ -204,6 +239,18 @@ class _Process:
             self._p.wait()
 
 
+class StepRef(dict):
+    """What a command returns inside a batch: a reference to its result, for later commands
+    in the same batch. As a parameter it stands for the step's `id` (a new set's or tile's);
+    `ref.field("added.0")` stands for any other field of its result, by a dotted path."""
+
+    def __init__(self, step, get=None):
+        super().__init__({"$step": step} if get is None else {"$step": step, "get": get})
+
+    def field(self, path):
+        return StepRef(self["$step"], path)
+
+
 class _Recorder:
     """A batch being written: commands are kept as steps, not sent."""
 
@@ -214,6 +261,7 @@ class _Recorder:
         if command == "batch.run":
             raise Error("bad_params", "a batch can't hold another batch")
         self.steps.append({"command": command, "params": params})
+        return StepRef(len(self.steps))
 
     def close(self):
         pass
@@ -275,7 +323,8 @@ const TAIL: &str = r#"    def hello(self):
     def batch(self, *, atomic=True, dry_run=False):
         """Commands written in the `with` block are sent as one `batch.run` when it ends: they
         run with nothing else acting in between, as one undo step (Script). Inside the block
-        they return None; `result` holds the batch's reply afterwards (`changes` says what
+        each returns a `StepRef` that later commands in it may use as a parameter (a new
+        set's or tile's id, or `.field(path)`); `result` holds the batch's reply afterwards (`changes` says what
         changed). A failing step raises `Error` and, unless `atomic=False`, puts the sets and
         tiles back. `dry_run=True` reports the changes and changes nothing."""
         if isinstance(self._conn, _Recorder):
@@ -327,9 +376,10 @@ mod tests {
         assert_eq!(py_name("subtitlesSet"), "subtitles_set");
         assert_eq!(py_name("import"), "import_");
         assert_eq!(py_name("list"), "list");
+        assert_eq!((class_name("quip.sets"), method_name("quip.sets.list")), ("_QuipSets".to_owned(), "list".to_owned()));
         // No two commands of an area end up with one method name.
         for (area, specs) in by_area() {
-            let mut names: Vec<String> = specs.iter().map(|s| py_name(s.id.split_once('.').map_or(s.id, |(_, m)| m))).collect();
+            let mut names: Vec<String> = specs.iter().map(|s| s.id.split_once('.').map_or(s.id, |(_, m)| m).to_owned()).collect();
             names.sort();
             let n = names.len();
             names.dedup();

@@ -198,6 +198,18 @@ impl<B: Backend> Server<B> {
             } else {
                 vec![id.as_str()]
             };
+            let steps: Vec<(&str, &Value)> = if id == "batch.run" {
+                params["steps"].as_array().into_iter().flatten().filter_map(|s| Some((s["command"].as_str()?, &s["params"]))).collect()
+            } else {
+                vec![(id.as_str(), &params)]
+            };
+            if let Some((d, _)) = steps.iter().find(|(i, p)| crate::policy::server_write(i, p).is_some()) {
+                return Err(CmdError {
+                    code: "refused",
+                    message: format!("{d} isn't offered here: it sends a set to QuipClipper or discards local changes; ask the user to do it in the app (or start this server with --allow-destructive)"),
+                    candidates: vec![],
+                });
+            }
             if let Some(d) = ids.into_iter().find(|i| spec(i).is_some_and(|s| s.destructive) || *i == "app.quit") {
                 return Err(CmdError {
                     code: "refused",

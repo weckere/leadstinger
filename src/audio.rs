@@ -729,9 +729,10 @@ fn lock(m: &Mutex<Mixer>) -> MutexGuard<'_, Mixer> {
 /// The output stream, kept alive while the engine plays.
 ///
 /// cpal marks `Stream` as not `Send` on every platform because some backends (Android
-/// AAudio, wasm) can't move it between threads. On CoreAudio and ALSA, the only
-/// backends this app builds for, the handle is only held and eventually dropped, which
-/// is safe from any thread. It has to be `Send` because the Controller that owns the
+/// AAudio, wasm) can't move it between threads. On CoreAudio, ALSA and PipeWire, the
+/// only backends this app builds for, the handle is only held and eventually dropped,
+/// which is safe from any thread (a PipeWire stream runs on its own thread and is told to
+/// stop through a channel). It has to be `Send` because the Controller that owns the
 /// engine is shared with the control socket's threads (control.rs).
 struct OutputStream(#[allow(dead_code)] cpal::Stream);
 
@@ -739,13 +740,291 @@ struct OutputStream(#[allow(dead_code)] cpal::Stream);
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 unsafe impl Send for OutputStream {}
 
+/// The audio system outputs go through: PipeWire on Linux while it is the machine's sound
+/// server (D-347; `pipewire_mode`), else ALSA; CoreAudio on macOS.
+/// `LEADSTINGER_AUDIO=alsa` keeps Linux on ALSA.
+pub fn audio_system() -> &'static str {
+    if pipewire_now() {
+        "PipeWire"
+    } else if cfg!(target_os = "linux") {
+        "ALSA"
+    } else {
+        "CoreAudio"
+    }
+}
+
+/// Whether outputs go through PipeWire: wanted (the build has it and ALSA isn't forced),
+/// and either its socket is there or it has been reached in this run (a daemon restarting
+/// takes its socket away for a moment). Asked again at every lookup, so a PipeWire that
+/// comes up after the app is picked up, and one that is down closes its outputs until it
+/// is back (the device poll reopens them) rather than moving them to ALSA.
+#[cfg_attr(not(all(target_os = "linux", feature = "pipewire")), allow(dead_code))]
+fn pipewire_mode(wanted: bool, socket: bool, seen: bool) -> bool {
+    wanted && (socket || seen)
+}
+
+/// The sockets libpipewire would connect to: `PIPEWIRE_REMOTE` (default `pipewire-0`),
+/// absolute, or in `PIPEWIRE_RUNTIME_DIR`, `XDG_RUNTIME_DIR`, or the parent of the latter
+/// (snaps, where cpal looks too).
+#[cfg_attr(not(all(target_os = "linux", feature = "pipewire")), allow(dead_code))]
+fn socket_paths(remote: Option<&str>, runtime: Option<&str>, xdg: Option<&str>) -> Vec<std::path::PathBuf> {
+    use std::path::Path;
+    let name = remote.filter(|r| !r.is_empty()).unwrap_or("pipewire-0");
+    if Path::new(name).is_absolute() {
+        return vec![name.into()];
+    }
+    let mut dirs: Vec<&Path> = runtime.into_iter().chain(xdg).map(Path::new).collect();
+    if let Some(parent) = xdg.and_then(|x| Path::new(x).parent()) {
+        dirs.push(parent);
+    }
+    dirs.into_iter().map(|d| d.join(name)).collect()
+}
+
+#[cfg(all(target_os = "linux", feature = "pipewire"))]
+mod pw_state {
+    use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+
+    /// Reached at least once in this run.
+    pub static SEEN: AtomicBool = AtomicBool::new(false);
+    /// The last connect: 0 not tried, 1 reached, 2 failed; for logging changes only.
+    static LAST: AtomicU8 = AtomicU8::new(0);
+
+    pub fn wanted() -> bool {
+        static WANTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *WANTED.get_or_init(|| !std::env::var("LEADSTINGER_AUDIO").is_ok_and(|v| v.eq_ignore_ascii_case("alsa")))
+    }
+
+    pub fn socket() -> bool {
+        let var = |k| std::env::var(k).ok();
+        let (remote, runtime, xdg) = (var("PIPEWIRE_REMOTE"), var("PIPEWIRE_RUNTIME_DIR"), var("XDG_RUNTIME_DIR"));
+        super::socket_paths(remote.as_deref(), runtime.as_deref(), xdg.as_deref()).iter().any(|p| p.exists())
+    }
+
+    /// Note a connect's outcome, printing only when it changes.
+    pub fn note(result: Result<(), String>) {
+        let now = if result.is_ok() { 1 } else { 2 };
+        let before = LAST.swap(now, Ordering::Relaxed);
+        match result {
+            Ok(()) => {
+                if !SEEN.swap(true, Ordering::Relaxed) {
+                    // One host kept for the whole run keeps libpipewire initialised, so the
+                    // hosts made for each lookup (and dropped before their streams open)
+                    // don't load and unload it every time.
+                    if let Ok(host) = cpal::host_from_id(cpal::HostId::PipeWire) {
+                        std::mem::forget(host);
+                    }
+                }
+                if before == 2 {
+                    eprintln!("{}: PipeWire is back", crate::brand::SLUG);
+                }
+            }
+            Err(e) if before != 2 => eprintln!("{}: PipeWire not reachable ({e}); its outputs wait for it", crate::brand::SLUG),
+            Err(_) => {}
+        }
+    }
+}
+
+#[cfg(all(target_os = "linux", feature = "pipewire"))]
+fn pipewire_now() -> bool {
+    pipewire_mode(pw_state::wanted(), pw_state::socket(), pw_state::SEEN.load(Ordering::Relaxed))
+}
+
+#[cfg(not(all(target_os = "linux", feature = "pipewire")))]
+fn pipewire_now() -> bool {
+    false
+}
+
+/// The host the microphone input opens on: ALSA on Linux even where outputs use PipeWire
+/// (D-347: saved input names keep matching, and PipeWire's sources are reached through
+/// its ALSA plugin as before), CoreAudio on macOS.
+pub fn input_host() -> cpal::Host {
+    #[cfg(target_os = "linux")]
+    if let Ok(h) = cpal::host_from_id(cpal::HostId::Alsa) {
+        return h;
+    }
+    cpal::default_host()
+}
+
+/// cpal's stand-in nodes for PipeWire's default sink and source. They follow the default
+/// as it changes; the app calls the output one `default`, as ALSA does.
+#[cfg_attr(not(all(target_os = "linux", feature = "pipewire")), allow(dead_code))]
+const PW_DEFAULTS: [&str; 3] = ["sink_default", "output_default", "input_default"];
+
+/// Whether a PipeWire output device cpal lists is one the pickers offer: a sink (Audio/Sink
+/// or Audio/Duplex, which cpal lists as duplex), not another program's stream or one of
+/// the stand-in defaults.
+#[cfg_attr(not(all(target_os = "linux", feature = "pipewire")), allow(dead_code))]
+fn offered_sink(node: &str, duplex: bool) -> bool {
+    duplex && !PW_DEFAULTS.contains(&node)
+}
+
+/// The readable names of PipeWire sinks, given their (node.name, node.description): the
+/// description, or the node name for each sink whose description another sink shares, so
+/// every name picks one sink.
+#[cfg_attr(not(all(target_os = "linux", feature = "pipewire")), allow(dead_code))]
+fn pipewire_names(sinks: &[(String, String)]) -> Vec<String> {
+    sinks
+        .iter()
+        .map(|(node, desc)| {
+            let shared = desc.is_empty() || desc == "unknown" || sinks.iter().filter(|(_, d)| d == desc).count() > 1;
+            if shared { node.clone() } else { desc.clone() }
+        })
+        .collect()
+}
+
+/// What a saved name is among PipeWire's sinks.
+#[derive(Debug, PartialEq)]
+#[cfg_attr(not(all(target_os = "linux", feature = "pipewire")), allow(dead_code))]
+enum SinkMatch {
+    /// The default sink, followed as it changes.
+    Default,
+    Sink(usize),
+    /// Not a sink: an ALSA name from before PipeWire, tried through ALSA.
+    Unknown,
+}
+
+/// How a saved name finds a sink among `sinks` (node.name, node.description): `default`,
+/// then the name the pickers list, then a node.name, then the first sink with that
+/// description (saved while it was the only one, before an identical device came in).
+#[cfg_attr(not(all(target_os = "linux", feature = "pipewire")), allow(dead_code))]
+fn match_sink(sinks: &[(String, String)], name: &str) -> SinkMatch {
+    if name == "default" {
+        return SinkMatch::Default;
+    }
+    pipewire_names(sinks)
+        .iter()
+        .position(|n| n == name)
+        .or_else(|| sinks.iter().position(|(node, _)| node == name))
+        .or_else(|| sinks.iter().position(|(_, desc)| desc == name))
+        .map_or(SinkMatch::Unknown, SinkMatch::Sink)
+}
+
+/// The output devices as one pass of the engine sees them (`Engine::configure`,
+/// `reopen_closed`, `check_streams`): one PipeWire connection per pass, not one per output.
+pub struct Lookup {
+    kind: LookupKind,
+}
+
+enum LookupKind {
+    /// No real devices (the engine's test stand-ins).
+    #[cfg_attr(not(test), allow(dead_code))]
+    Nothing,
+    /// ALSA or CoreAudio.
+    Host(cpal::Host),
+    /// PipeWire's sinks (node.name, description, device) and its default, with ALSA
+    /// opened only if a name isn't a sink.
+    #[cfg(all(target_os = "linux", feature = "pipewire"))]
+    PipeWire { sinks: Vec<(String, String, cpal::Device)>, default: Option<cpal::Device>, alsa: std::cell::OnceCell<Option<cpal::Host>> },
+    /// PipeWire is the sound server but can't be reached right now: nothing opens.
+    #[cfg(all(target_os = "linux", feature = "pipewire"))]
+    Unreachable,
+}
+
+impl Lookup {
+    /// Look at the devices now.
+    pub fn take() -> Lookup {
+        #[cfg(all(target_os = "linux", feature = "pipewire"))]
+        if pipewire_now() {
+            let kind = match cpal::host_from_id(cpal::HostId::PipeWire) {
+                Ok(host) => {
+                    pw_state::note(Ok(()));
+                    let sinks = host
+                        .output_devices()
+                        .map(|it| {
+                            it.filter_map(|d| {
+                                let node = d.id().ok()?.id().to_owned();
+                                let desc = d.description().ok()?;
+                                offered_sink(&node, desc.direction() == cpal::DeviceDirection::Duplex).then(|| (node, desc.name().to_owned(), d))
+                            })
+                            .collect()
+                        })
+                        .unwrap_or_default();
+                    LookupKind::PipeWire { sinks, default: host.default_output_device(), alsa: std::cell::OnceCell::new() }
+                }
+                Err(e) => {
+                    pw_state::note(Err(e.to_string()));
+                    LookupKind::Unreachable
+                }
+            };
+            return Lookup { kind };
+        }
+        Lookup { kind: LookupKind::Host(input_host()) }
+    }
+
+    #[cfg(test)]
+    pub fn nothing() -> Lookup {
+        Lookup { kind: LookupKind::Nothing }
+    }
+
+    /// The names Settings and the CLI list: PipeWire's sinks, or the host's devices.
+    pub fn names(&self) -> Vec<String> {
+        match &self.kind {
+            LookupKind::Host(h) => h.output_devices().map(device_names).unwrap_or_default(),
+            #[cfg(all(target_os = "linux", feature = "pipewire"))]
+            LookupKind::PipeWire { sinks, .. } => pipewire_names(&pairs(sinks)),
+            #[allow(unreachable_patterns)]
+            _ => Vec::new(),
+        }
+    }
+
+    /// The device a library calls `name`. On PipeWire, see `match_sink`; a name that is
+    /// no sink opens through ALSA by its PCM id, so routes saved before PipeWire
+    /// (`pipewire`, `pulse`, `hw:CARD=..`) still play (D-347).
+    pub fn named(&self, name: &str) -> Option<cpal::Device> {
+        match &self.kind {
+            LookupKind::Host(h) => h.output_devices().ok()?.find(|d| device_name(d).as_deref() == Some(name)),
+            #[cfg(all(target_os = "linux", feature = "pipewire"))]
+            LookupKind::PipeWire { sinks, default, alsa } => match match_sink(&pairs(sinks), name) {
+                SinkMatch::Default => default.clone(),
+                SinkMatch::Sink(i) => Some(sinks[i].2.clone()),
+                SinkMatch::Unknown => {
+                    let alsa = alsa.get_or_init(|| cpal::host_from_id(cpal::HostId::Alsa).ok()).as_ref()?;
+                    alsa.output_devices().ok()?.find(|d| device_name(d).as_deref() == Some(name))
+                }
+            },
+            #[allow(unreachable_patterns)]
+            _ => None,
+        }
+    }
+
+    /// The system default output and its name.
+    pub fn default_device(&self) -> Option<(cpal::Device, String)> {
+        let d = match &self.kind {
+            LookupKind::Host(h) => h.default_output_device()?,
+            #[cfg(all(target_os = "linux", feature = "pipewire"))]
+            LookupKind::PipeWire { default, .. } => default.clone()?,
+            #[allow(unreachable_patterns)]
+            _ => return None,
+        };
+        let name = device_name(&d).unwrap_or_else(|| "Unknown device".into());
+        Some((d, name))
+    }
+}
+
+#[cfg(all(target_os = "linux", feature = "pipewire"))]
+fn pairs(sinks: &[(String, String, cpal::Device)]) -> Vec<(String, String)> {
+    sinks.iter().map(|(n, d, _)| (n.clone(), d.clone())).collect()
+}
+
 /// A device's name, as libraries store it (outputs, routes, the input). cpal 0.18 dropped
 /// `name()`: on CoreAudio the description's name is the same string, and on ALSA the PCM
 /// id (`default`, `hw:CARD=PCH,DEV=0`) is what 0.15 called the name, so saved names still
-/// match (D-100).
+/// match (D-100). A PipeWire sink is named by its description (D-347); the default is
+/// `default`.
 pub fn device_name(d: &cpal::Device) -> Option<String> {
     #[cfg(target_os = "linux")]
-    return d.id().ok().map(|id| id.id().to_owned());
+    {
+        let id = d.id().ok()?;
+        #[cfg(feature = "pipewire")]
+        if id.host() == cpal::HostId::PipeWire {
+            if PW_DEFAULTS.contains(&id.id()) {
+                return Some("default".into());
+            }
+            let desc = d.description().ok().map(|desc| desc.name().to_owned()).filter(|n| !n.is_empty() && n != "unknown");
+            return Some(desc.unwrap_or_else(|| id.id().to_owned()));
+        }
+        Some(id.id().to_owned())
+    }
     #[cfg(not(target_os = "linux"))]
     return d.description().ok().map(|desc| desc.name().to_owned());
 }
@@ -785,6 +1064,16 @@ pub fn stream_config(dev: &cpal::Device, output: bool) -> Result<(cpal::StreamCo
     }
     #[cfg(target_os = "linux")]
     {
+        // A PipeWire node takes its own format (F32, the graph's rate, the sink's
+        // channels) and the graph's quantum: asking for a latency (node.latency) would
+        // change the quantum for every program in the graph (D-347).
+        #[cfg(feature = "pipewire")]
+        if dev.id().is_ok_and(|id| id.host() == cpal::HostId::PipeWire) {
+            let supported = if output { dev.default_output_config()? } else { dev.default_input_config()? };
+            let mut config = supported.config();
+            config.buffer_size = cpal::BufferSize::Default;
+            return Ok((config, supported.sample_format()));
+        }
         let ranges: Vec<cpal::SupportedStreamConfigRange> =
             if output { dev.supported_output_configs()?.collect() } else { dev.supported_input_configs()?.collect() };
         let best = pick_like_0_15(&ranges).ok_or_else(|| anyhow!("no supported configuration"))?;
@@ -1002,7 +1291,16 @@ impl Engine {
     }
 
     pub fn output_devices() -> Vec<String> {
-        cpal::default_host().output_devices().map(device_names).unwrap_or_default()
+        Lookup::take().names()
+    }
+
+    /// The devices as this pass sees them; none for the test stand-ins.
+    fn lookup(&self) -> Lookup {
+        #[cfg(test)]
+        if self.fake.is_some() {
+            return Lookup::nothing();
+        }
+        Lookup::take()
     }
 
     fn main(&self) -> MutexGuard<'_, Mixer> {
@@ -1062,9 +1360,10 @@ impl Engine {
             return;
         }
         // One stream per device, Main's first.
+        let lk = self.lookup();
         let mut groups: Vec<(Found, Vec<usize>)> = Vec::new();
         for i in 0..self.routes.len() {
-            let Some(found) = self.find(i) else {
+            let Some(found) = self.find(i, &lk) else {
                 if i == 0 {
                     self.device_name = None;
                     self.error = Some("Audio output unavailable: no output device found".into());
@@ -1103,30 +1402,29 @@ impl Engine {
 
     /// The device output `i` plays on: its own, by name, or the system default when it
     /// names none. Main takes the default when its own isn't there.
-    fn find(&self, i: usize) -> Option<Found> {
+    fn find(&self, i: usize, lk: &Lookup) -> Option<Found> {
         let r = &self.routes[i];
         let fallback = r.device.is_none() || i == 0;
-        r.device.as_deref().and_then(|w| self.find_named(w)).or_else(|| fallback.then(|| self.find_default()).flatten())
+        r.device.as_deref().and_then(|w| self.find_named(w, lk)).or_else(|| fallback.then(|| self.find_default(lk)).flatten())
     }
 
     /// The output device called `name`, if it's there.
-    fn find_named(&self, name: &str) -> Option<Found> {
+    fn find_named(&self, name: &str, lk: &Lookup) -> Option<Found> {
         #[cfg(test)]
         if let Some(fake) = &self.fake {
             return fake.iter().any(|d| d == name).then(|| Found { device: None, name: name.to_owned() });
         }
-        let device = cpal::default_host().output_devices().ok()?.find(|d| device_name(d).as_deref() == Some(name))?;
+        let device = lk.named(name)?;
         Some(Found { device: Some(device), name: name.to_owned() })
     }
 
     /// The system default output device.
-    fn find_default(&self) -> Option<Found> {
+    fn find_default(&self, lk: &Lookup) -> Option<Found> {
         #[cfg(test)]
         if let Some(fake) = &self.fake {
             return fake.first().map(|name| Found { device: None, name: name.clone() });
         }
-        let device = cpal::default_host().default_output_device()?;
-        let name = device_name(&device).unwrap_or_else(|| "Unknown device".into());
+        let (device, name) = lk.default_device()?;
         Some(Found { device: Some(device), name })
     }
 
@@ -1168,7 +1466,7 @@ impl Engine {
     }
 
     /// Take Main out of its stream, leaving the outputs it shared a device with playing.
-    fn detach_main(&mut self, changes: &mut Vec<OutputChange>) {
+    fn detach_main(&mut self, changes: &mut Vec<OutputChange>, lk: &Lookup) {
         let Some(g) = self.groups.iter().position(|g| g.members.contains(&0)) else { return };
         let g = self.groups.remove(g);
         let others: Vec<usize> = g.members.iter().copied().filter(|&i| i != 0).collect();
@@ -1176,7 +1474,7 @@ impl Engine {
         if others.is_empty() {
             return;
         }
-        let found = self.find(others[0]).filter(|f| f.name == g.device);
+        let found = self.find(others[0], lk).filter(|f| f.name == g.device);
         if found.is_none_or(|f| self.open_members(&f, &others).is_err()) {
             self.close(&others, &g.device, changes);
         }
@@ -1222,19 +1520,22 @@ impl Engine {
     /// outputs close, and if it was Main's, Main moves to another device at once.
     pub fn check_streams(&mut self) -> Vec<OutputChange> {
         let mut changes = Vec::new();
+        // Looked at once, and only if a stream failed.
+        let mut lk: Option<Lookup> = None;
         while let Some(g) = self.groups.iter().position(|g| g.failed.load(Ordering::Relaxed)) {
+            let lk = &*lk.get_or_insert_with(|| self.lookup());
             let Group { device, members, stream, .. } = self.groups.remove(g);
             drop(stream);
             self.failures.retain(|_, t| t.elapsed() < Duration::from_secs(3));
             let soon = self.failures.insert(device.clone(), Instant::now()).is_some();
-            if !soon && self.find_named(&device).is_some_and(|f| self.open_members(&f, &members).is_ok()) {
+            if !soon && self.find_named(&device, lk).is_some_and(|f| self.open_members(&f, &members).is_ok()) {
                 eprintln!("{}: reopened the stream on {device}", crate::brand::SLUG);
                 continue;
             }
             eprintln!("{}: lost audio device {device}", crate::brand::SLUG);
             self.close(&members, &device, &mut changes);
             if members.contains(&0) {
-                let to = if soon { None } else { self.reopen_main(&mut changes) };
+                let to = if soon { None } else { self.reopen_main(&mut changes, lk) };
                 changes.push(OutputChange::Main { from: Some(device), to });
             }
         }
@@ -1242,8 +1543,8 @@ impl Engine {
     }
 
     /// Open Main on its device, or the system default; its name if it opened.
-    fn reopen_main(&mut self, changes: &mut Vec<OutputChange>) -> Option<String> {
-        let Some(found) = self.find(0) else {
+    fn reopen_main(&mut self, changes: &mut Vec<OutputChange>, lk: &Lookup) -> Option<String> {
+        let Some(found) = self.find(0, lk) else {
             self.error = Some("Audio output unavailable: no output device found".into());
             return None;
         };
@@ -1280,12 +1581,13 @@ impl Engine {
         }
         let mut pending: Vec<(Found, Vec<usize>)> = Vec::new();
         let main_on = self.groups.iter().find(|g| g.members.contains(&0)).map(|g| g.device.clone());
-        if let Some(found) = self.find(0) {
+        let lk = self.lookup();
+        if let Some(found) = self.find(0, &lk) {
             let home = self.routes[0].device.as_ref() == Some(&found.name);
             match &main_on {
                 None => pending.push((found, vec![0])),
                 Some(on) if home && found.name != *on => {
-                    self.detach_main(&mut changes);
+                    self.detach_main(&mut changes, &lk);
                     pending.push((found, vec![0]));
                 }
                 Some(_) => {}
@@ -1295,7 +1597,7 @@ impl Engine {
             if self.alive[i] {
                 continue;
             }
-            let Some(found) = self.find(i) else { continue };
+            let Some(found) = self.find(i, &lk) else { continue };
             match pending.iter_mut().find(|p| p.0.name == found.name) {
                 Some(p) => p.1.push(i),
                 None => pending.push((found, vec![i])),
@@ -1315,7 +1617,7 @@ impl Engine {
                         self.error = Some(format!("Audio output unavailable: {e}"));
                         // It left a device that still works: go back to that.
                         if main_on.is_some() {
-                            let to = self.reopen_main(&mut changes);
+                            let to = self.reopen_main(&mut changes, &lk);
                             changes.push(OutputChange::Main { from: None, to });
                         }
                     }
@@ -1611,6 +1913,69 @@ mod tests {
         assert!(best.contains_rate(44_100));
         // Formats it can't build are never picked.
         assert!(pick_like_0_15(&[r(2, I24, 8000, 48_000)]).is_none());
+    }
+
+    #[test]
+    fn names_pipewire_sinks_by_description_unless_shared() {
+        let s = |n: &str, d: &str| (n.to_owned(), d.to_owned());
+        let names = pipewire_names(&[
+            s("alsa_output.pci-0000_00_1f.3.analog-stereo", "Built-in Audio Analog Stereo"),
+            s("alsa_output.usb-A.analog-stereo", "USB Audio Analog Stereo"),
+            s("alsa_output.usb-B.analog-stereo", "USB Audio Analog Stereo"),
+            s("bluez_output.00_11", "unknown"),
+        ]);
+        assert_eq!(
+            names,
+            ["Built-in Audio Analog Stereo", "alsa_output.usb-A.analog-stereo", "alsa_output.usb-B.analog-stereo", "bluez_output.00_11"]
+        );
+    }
+
+    #[test]
+    fn matches_saved_names_to_pipewire_sinks() {
+        let s = |n: &str, d: &str| (n.to_owned(), d.to_owned());
+        let one = [s("alsa_output.pci.analog-stereo", "Built-in Audio Analog Stereo"), s("alsa_output.usb-A.analog-stereo", "USB Audio Analog Stereo")];
+        assert_eq!(match_sink(&one, "default"), SinkMatch::Default);
+        assert_eq!(match_sink(&one, "USB Audio Analog Stereo"), SinkMatch::Sink(1));
+        assert_eq!(match_sink(&one, "alsa_output.pci.analog-stereo"), SinkMatch::Sink(0));
+        // Not a sink: an ALSA PCM id from an older library, opened through ALSA.
+        assert_eq!(match_sink(&one, "hw:CARD=PCH,DEV=0"), SinkMatch::Unknown);
+        assert_eq!(match_sink(&one, "pipewire"), SinkMatch::Unknown);
+        // A second identical dongle: both are listed by node name, and the description
+        // saved while it was unique still finds the first of them (review 1, finding 3).
+        let two = [s("alsa_output.pci.analog-stereo", "Built-in Audio Analog Stereo"), s("alsa_output.usb-A.analog-stereo", "USB Audio Analog Stereo"), s("alsa_output.usb-B.analog-stereo", "USB Audio Analog Stereo")];
+        assert_eq!(match_sink(&two, "USB Audio Analog Stereo"), SinkMatch::Sink(1));
+        assert_eq!(match_sink(&two, "alsa_output.usb-B.analog-stereo"), SinkMatch::Sink(2));
+        // A listed name wins over another sink's raw description.
+        let odd = [s("node-x", "Speakers"), s("Speakers", "Something")];
+        assert_eq!(match_sink(&odd, "Speakers"), SinkMatch::Sink(0));
+    }
+
+    #[test]
+    fn offers_sinks_not_streams_or_stand_ins() {
+        assert!(offered_sink("alsa_output.pci.analog-stereo", true));
+        assert!(!offered_sink("Firefox", false));
+        for stand_in in ["sink_default", "output_default", "input_default"] {
+            assert!(!offered_sink(stand_in, true));
+        }
+    }
+
+    #[test]
+    fn pipewire_is_chosen_while_its_socket_is_there_or_once_it_was_reached() {
+        // Review 1, finding 1: no permanent ALSA after one failed first connect.
+        assert!(pipewire_mode(true, true, false));
+        assert!(pipewire_mode(true, false, true));
+        assert!(!pipewire_mode(true, false, false));
+        assert!(!pipewire_mode(false, true, true));
+    }
+
+    #[test]
+    fn finds_the_socket_libpipewire_connects_to() {
+        let p = |v: &[&str]| v.iter().map(std::path::PathBuf::from).collect::<Vec<_>>();
+        assert_eq!(socket_paths(None, None, Some("/run/user/1000")), p(&["/run/user/1000/pipewire-0", "/run/user/pipewire-0"]));
+        assert_eq!(socket_paths(None, Some("/x"), Some("/run/user/1000")), p(&["/x/pipewire-0", "/run/user/1000/pipewire-0", "/run/user/pipewire-0"]));
+        assert_eq!(socket_paths(Some("other"), None, Some("/r/1")), p(&["/r/1/other", "/r/other"]));
+        assert_eq!(socket_paths(Some("/abs/sock"), None, Some("/r/1")), p(&["/abs/sock"]));
+        assert!(socket_paths(None, None, None).is_empty());
     }
 
     #[test]

@@ -4,6 +4,7 @@ Short how-tos for wiring LeadStinger into the rest of a show, a stream or a podc
 one uses only what the app already has: system-wide keys, the command line, OSC and
 outputs. Commands are `leadstinger-cli`; see [CLI.md](CLI.md) for every option.
 
+- [Moving a show from Farrago](#moving-a-show-from-farrago)
 - [A Stream Deck key](#a-stream-deck-key)
 - [Bitfocus Companion, with countdowns](#bitfocus-companion-with-countdowns)
 - [OBS: LeadStinger on its own track](#obs-leadstinger-on-its-own-track)
@@ -15,6 +16,154 @@ Key binds on Hyprland and other Wayland compositors are in the README
 ([Hyprland and other Wayland compositors](../README.md#hyprland-and-other-wayland-compositors)),
 and the Bitfocus Companion, TouchOSC and Open Stage Control layouts are in
 [`examples/`](../examples/).
+
+## Moving a show from Farrago
+
+A show built in Farrago, say forty boards played from several Stream Decks through
+Bitfocus Companion, with the sound coming out of another machine, moves across in five
+steps: export the boards, import them, check them, turn on OSC for the other machine, and
+import the Companion pages. The last part is [a ten-minute test](#the-ten-minute-test) you
+can run start to finish before trusting it with a show.
+
+**1. Export.** In Farrago, export each board as a set file (`.farragoset`). Name the files
+the way you want the sets called, since the file name becomes the set's name; a number in
+front keeps them in order: `01 Open.farragoset`, `02 News.farragoset`, …
+
+**2. Import.** Drop the files on LeadStinger's window, use File ▸ Import Set…, or import a
+whole folder of them from a shell:
+
+```bash
+for f in ~/Show/*.farragoset; do leadstinger-cli set.import "$f"; done
+```
+
+Each board becomes a set at the end of the setlist with its sounds, titles, colours,
+layout, fades, loops, hold, solo and ducked beds; what maps to what is in
+[FARRAGO-IMPORT.md](FARRAGO-IMPORT.md). If tiles in Farrago play on other output channels,
+add those outputs first (Settings ▸ Outputs) so the import can match them. The sounds are
+copied into LeadStinger's library, so the export folder can go afterwards.
+
+**3. Check.** Each import says what it brought in, what it skipped (a sound missing from
+the export) and what has no counterpart (favourites, automations). `leadstinger-cli sets`
+lists the sets with their tile counts. Play a few tiles in each set, and look at the long
+ones' fades. LeadStinger keeps every sound in memory, decoded to stereo at the file's own
+sample rate and ready to play: allow about 1.4 GB of memory per hour of sound in the
+library at 48 kHz (about 0.6 GB at 22 kHz), so a library of mostly short stingers stays
+small and one full of songs gets big.
+
+What a show of this size measured on an Apple-silicon Mac, with a synthetic show of 40
+boards of 24 sounds each (960 sounds, 92 minutes of 22 kHz mono tones, made as WAV by
+[`scripts/make-farrago-show.py`](../scripts/make-farrago-show.py), and a copy converted
+to AAC `.m4a`, which is what Farrago usually exports, with macOS's `afconvert`):
+importing all 40 took about a second, a set switch over OSC reached the keys in about
+50 ms, the app started with the 40 sets in a fraction of a second and had every sound
+decoded within 1.5 seconds, and it held them in about 1.1 GB.
+
+**4. OSC for another machine.** On the machine that plays the sound, turn on OSC so it
+listens to the network, and send its state back to the machine running Companion
+(here `192.168.1.20`):
+
+```bash
+leadstinger-cli osc.enable --port 9000 --lan true --feedback 192.168.1.20:9001
+```
+
+(or Settings ▸ OSC, with "from other machines too" ticked; feedback is set from the
+command line). OSC has no password: anyone on that network can fire sounds and switch
+sets, though nothing over OSC can delete or change files, so keep it to a network you
+trust. A firewall on the sound machine has to let UDP port 9000 in. With Companion on the
+same machine as LeadStinger, leave out `--lan` and send feedback to `127.0.0.1:9001`.
+
+**5. Companion.** [`examples/companion/`](../examples/companion/) has two pages for an
+8 × 4 Stream Deck XL; on a smaller deck, move keys or page through them. Import both
+(Import / Export ▸ Import), and point their connection at the sound machine: generic
+OSC, target its address port 9000, listening on 9001.
+
+- **LeadStinger** plays the set that's up: 24 tile keys, each showing its tile's title,
+  colour and countdown, white while it plays, and GO, Stop All, talk-over, volume, a big
+  countdown and Sync.
+- **LeadStinger Sets** jumps between sets: 24 set keys, each showing a set's name and lit
+  while it's up, previous and next, the set that's up, GO, Stop All and the big
+  countdown.
+
+Make a Companion key that changes page beside the set keys, and a Stream Deck goes from
+choosing a board to playing it. With several decks, give each its own page: one for the
+sets, one or two for the board that's up, one for GO and the countdowns.
+
+**Keys that jump between sets.** A key that sends `/ls/set` with a number goes to that
+set in the setlist (the generic OSC module's integer action; 3 is the third set), with a
+string it goes by name (`"News"`) or position (`"#3"`), and `/ls/set/next` and
+`/ls/set/prev` step through them, stopping at the last and the first set (they don't
+wrap round). The tile keys follow: `/ls/tile/N/...` is always the set
+that's up. A key that should always play the same sound whichever set is up sends
+`/ls/set/S/tile/N/trigger` (set S's tile N, by position) with 1 on press and 0 on
+release, or `/ls/trigger` with `"News/#3"` (that set's third tile) or `"News/Sting"` (by
+title). Playing a tile from another set doesn't change the set that's up, and a sound keeps
+playing when the set changes.
+
+**Feedback on keys.** LeadStinger sends what's happening as it changes, and everything
+every five seconds (or at once when a key sends `/ls/resync`):
+
+| Address | Use it for |
+|---|---|
+| `/ls/tile/N/title`, `/ls/tile/N/color`, `/ls/tile/N/rgb` | a tile key's label and colour |
+| `/ls/tile/N/state` | 1 while it plays, 2 paused: light the key |
+| `/ls/tile/N/time` | its countdown, such as `0:12`, empty when stopped |
+| `/ls/now/title`, `/ls/now/time` | one big countdown of what's playing |
+| `/ls/set`, `/ls/set/position`, `/ls/sets` | the set that's up, its position and how many there are |
+| `/ls/set/S/name` | set S's name, for a set key's label |
+| `/ls/cue/next/title` | what GO plays next |
+
+Every address is in [CLI.md](CLI.md#osc).
+
+### The ten-minute test
+
+For someone with Companion 5 (with the generic OSC module 3.0 or later) and a Stream Deck
+XL, on a machine of their own or the sound machine. It needs a LeadStinger with at least
+two sets of a few tiles each, one of them set to Hold and one to **Bed (gets ducked)**
+(both in the inspector): your imported show, or two sets made with New Set and a few
+sounds dragged in. Turn the sound down a little: tiles play.
+
+1. **Turn on OSC** on the sound machine (step 4 above). With Companion on another
+   machine, give its address (here `192.168.1.20`):
+
+   ```bash
+   leadstinger-cli osc.enable --port 9000 --lan true --feedback 192.168.1.20:9001
+   ```
+
+   With Companion on the same machine, leave out `--lan true` and use `127.0.0.1:9001`.
+   Settings ▸ OSC then says it's listening.
+2. **Import the pages** into Companion: `leadstinger.companionconfig` and
+   `leadstinger-sets.companionconfig` from `examples/companion/`. Map their connection to
+   one generic OSC connection with target the sound machine's address, port 9000, and
+   listening port 9001.
+3. **Keys fill in.** Within five seconds (or at once after **SYNC**), the tile page's keys
+   show the titles and colours of the set that's up, and the sets page's keys show the
+   set names, with the set that's up lit. Keys past the last tile or set have nothing to
+   show and read `null`, Companion's empty value.
+4. **Jump.** On the sets page, press the second set's key: it lights, the key showing the
+   set that's up changes, and the tile page now shows that set's tiles. Press the first
+   set's key, then **SET ▶**: the lit key moves to the second set; **◀ SET** moves it
+   back. They stop at the ends: **SET ▶** on the last set does nothing (LeadStinger says
+   it's the last set).
+5. **Play.** On the tile page, press a key: the sound plays, the key goes white and
+   counts down, and the big countdown shows its title and time. Press a Hold tile's key
+   and let go: it stops when you let go.
+6. **Stop All.** Start two or three tiles and press **STOP ALL**: they stop and every
+   key goes dark. By default that is at once; set Settings ▸ Stop All fade (say 2 s) and
+   try again, and they fade out over it.
+7. **From another set.** Make a key of your own that sends `/ls/set/1/tile/1/trigger`
+   (integer 1 on press, 0 on release), switch to the second set, and press it: the first
+   set's first tile plays, and the set that's up stays the second.
+8. **Talk-over and volume.** Start the bed and hold
+   **TALK**: the bed dips and the key turns orange. **VOL −** and **VOL +** move the master
+   by 3 dB.
+
+What to report: any step whose key didn't change as described, and how long the keys
+took to follow a press. Without Companion to hand,
+[`scripts/osc-show-check.py`](../scripts/osc-show-check.py) sends what steps 3 to 7 send
+to a running LeadStinger and checks the feedback, from this machine or another; with
+`--layout` it presses a page's keys (those within the library's sets and the set's
+tiles) and checks every value they show arrives. It plays tiles and switches sets, so
+point it at a scratch library or turn the sound down.
 
 ## A Stream Deck key
 
@@ -75,7 +224,8 @@ countdown.
 4. When Companion starts after LeadStinger, its keys fill in within five seconds, or at
    once if a key sends `/ls/resync`.
 
-Every address is listed in [CLI.md](CLI.md#osc). The same addresses drive the
+For a show of many sets, with keys that jump between them, see
+[Moving a show from Farrago](#moving-a-show-from-farrago). Every address is listed in [CLI.md](CLI.md#osc). The same addresses drive the
 [TouchOSC](../examples/touchosc/) and [Open Stage Control](../examples/open-stage-control/)
 layouts.
 
@@ -138,8 +288,20 @@ context.objects = [
 ]
 ```
 
-and restart PipeWire (`systemctl --user restart pipewire`). LeadStinger plays through
-ALSA, so give the sink an ALSA name it can choose, in `~/.asoundrc`:
+and restart PipeWire (`systemctl --user restart pipewire`). LeadStinger lists PipeWire's
+sinks by name, so the new one shows up as **LeadStinger stream** (press Refresh list in
+Settings if it was open). Add an Output on it and route tiles there:
+
+```bash
+leadstinger-cli output.add Stream --device "LeadStinger stream"
+leadstinger-cli tile.set "Air Horn" --output Stream
+```
+
+(`--device leadstinger-stream`, the node name, works too.)
+
+The AppImage and the tarball play through ALSA (as does `LEADSTINGER_AUDIO=alsa`), so
+they don't list PipeWire's sinks. For them, give the sink an ALSA name it can choose, in
+`~/.asoundrc`:
 
 ```
 pcm.leadstinger-stream {
@@ -149,13 +311,9 @@ pcm.leadstinger-stream {
 }
 ```
 
-Restart LeadStinger, add an Output on it and route tiles there:
+and add the Output with `--device leadstinger-stream` after restarting LeadStinger.
 
-```bash
-leadstinger-cli output.add Stream --device leadstinger-stream
-leadstinger-cli tile.set "Air Horn" --output Stream
-```
- Call apps list **Monitor of LeadStinger stream** among
+Call apps list **Monitor of LeadStinger stream** among
 their microphones; where an app hides monitors, pick it with `pavucontrol` (Recording
 tab) while the call runs. For your voice and the clips together, add a second null sink,
 link your microphone and the stream's monitor into it with `pw-link`, and use that.
